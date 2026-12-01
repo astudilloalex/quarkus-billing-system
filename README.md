@@ -17,7 +17,7 @@ Gradle or identity provider is required.
 
 ## Run locally
 
-First prepare the [local database](#local-postgresql), then from the repository root:
+First prepare the [local database](#local-postgresql), [OIDC issuer](#authentication-and-tenant-provisioning) and [certificate encryption key](#issuer-signing-credentials), then from the repository root:
 
 ```sh
 java -version
@@ -216,3 +216,39 @@ general VAT period. Do not treat this initial catalog as a tax determination;
 when a fiscal rule has not been verified, the shared resolver rejects it
 rather than using an unsupported rate. Shared catalogs are read-only to all
 tenant roles and change only through reviewed migrations.
+
+## Issuer signing credentials
+
+Set `BILLING_CERTIFICATE_KEY` to an externally managed, Base64-encoded
+32-byte AES key. For an isolated disposable database only, generate one with
+`openssl rand -base64 32` and export it without committing its value. Keep
+the same key for the lifetime of that database and back it up independently
+in a secret manager; restoring the database without the key cannot restore
+signing capability. Do not rotate the encryption key by simply replacing the
+setting: re-encryption requires a separate controlled migration.
+
+Generate a disposable signing fixture with JDK `keytool` (choose a disposable
+password, use a temporary directory, and do not commit the file):
+
+```sh
+keytool -genkeypair -alias billing-local -keyalg RSA -keysize 2048 \\
+  -dname 'CN=Synthetic billing signer' -validity 365 -storetype PKCS12 \\
+  -keystore /tmp/billing-local.p12
+read -rs -p 'Fixture certificate password: ' CERTIFICATE_PASSWORD; echo
+curl -i -X POST "http://localhost:8080/api/v1/issuers/$ISSUER_ID/certificates" \\
+  -H "Authorization: Bearer $TOKEN" \\
+  -F 'file=@/tmp/billing-local.p12' -F "password=$CERTIFICATE_PASSWORD"
+```
+
+Administrators can GET collection/version metadata and DELETE a version to
+deactivate it. Uploads atomically replace the active version; previous
+metadata and encrypted bytes remain. An inactive version is never selected
+automatically. The exact original PKCS#12 bytes and password are stored only
+inside a version-bound AES-256-GCM envelope using a unique 96-bit nonce and
+a 128-bit tag. Key matching and validity are checked by the JDK off the
+event loop; signing-time lookup repeats validity checks. Only metadata is
+returned over HTTP. The default file size limit is 1 MiB
+(`BILLING_CERTIFICATE_MAX_BYTES`); the complete HTTP body limit defaults to
+2 MiB (`BILLING_MAX_HTTP_BODY_SIZE`) to accommodate multipart framing. Set
+the latter above the file limit. Quarkus deletes temporary uploads at request
+end; do not log or retain passwords or private signing material.

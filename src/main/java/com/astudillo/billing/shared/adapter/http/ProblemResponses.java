@@ -13,6 +13,7 @@ final class ProblemResponses {
     static Response application(UseCaseFailure failure, UriInfo uri) {
         int status = switch (failure.kind()) {
             case MALFORMED -> 400;
+            case PAYLOAD_TOO_LARGE -> 413;
             case VALIDATION -> 422;
             case UNAUTHENTICATED -> 401;
             case FORBIDDEN -> 403;
@@ -42,6 +43,7 @@ final class ProblemResponses {
             case 403 -> "FORBIDDEN";
             case 404 -> "NOT_FOUND";
             case 409 -> "CONFLICT";
+            case 413 -> "PAYLOAD_TOO_LARGE";
             case 422 -> "VALIDATION_FAILED";
             default -> "HTTP_" + status;
         };
@@ -51,6 +53,7 @@ final class ProblemResponses {
             case 403 -> "You do not have permission for this operation.";
             case 404 -> "The resource was not found.";
             case 409 -> "The request conflicts with the current state.";
+            case 413 -> "The payload exceeds the configured size limit.";
             case 422 -> "One or more fields are invalid.";
             default -> "The request could not be completed.";
         };

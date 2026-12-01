@@ -5,7 +5,7 @@ import java.util.Objects;
 
 /** A safe, explicit application failure. Never wrap infrastructure error messages here. */
 public final class UseCaseFailure extends RuntimeException {
-    public enum Kind { MALFORMED, VALIDATION, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, CONFLICT }
+    public enum Kind { MALFORMED, PAYLOAD_TOO_LARGE, VALIDATION, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, CONFLICT }
 
     public record FieldError(String field, String message) {
         public FieldError {
