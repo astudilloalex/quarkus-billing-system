@@ -272,3 +272,38 @@ SRI access key uses the issue date, type, issuer, environment, locations,
 sequence, saved eight-digit numeric code, normal issuance code 1, and
 Modulo 11. The saved numeric code and number will be persisted alongside
 document acceptance in the later issuance workflow.
+
+## Document identity and lifecycle
+
+The immutable accepted document stores its tenant, issuer/location IDs, type,
+environment, date-only issue date, nine-digit sequence, access key, numeric
+code, schema version and fiscal snapshot. Later issuer configuration changes
+do not change accepted XML inputs. No signing password or private key is
+stored in that snapshot. Snapshot and message JSON use JSON-validated PostgreSQL
+text columns to preserve exact decimal tokens and avoid transport JSON coercion;
+identity, state and event instants are separate typed columns.
+
+| Type | SRI code |
+| --- | --- |
+| INVOICE | 01 |
+| CREDIT_NOTE | 04 |
+| DEBIT_NOTE | 05 |
+| DISPATCH_GUIDE | 06 |
+| WITHHOLDING_CERTIFICATE | 07 |
+
+| Public state | Meaning |
+| --- | --- |
+| QUEUED | Accepted, not yet claimed |
+| PROCESSING | Claimed for processing |
+| RECEIVED | Positive SRI reception (RECIBIDA) |
+| AUTHORIZED | Matching definitive AUTORIZADO evidence; number and date present |
+| REJECTED | Explicit definitive refusal (such as NO AUTORIZADO), not transport failure |
+| REVIEW_REQUIRED | Exhausted or uncertain outcome; reconcile by access key |
+| CANCELLED | Local cancellation before claiming, not SRI annulment |
+
+A state transition and its evidence event are persisted together with version,
+actor/source and UTC instant. Acceptance starts at version zero with an event.
+Duplicate notifications and late results do not create a new transition or
+downgrade a terminal document. An empty reply, timeout or ordinary retry is
+not a fiscal refusal. Competing actual writes must match the current version
+and state. The issuance, network and query endpoints are delivered separately.
