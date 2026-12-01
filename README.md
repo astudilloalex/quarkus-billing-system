@@ -252,3 +252,23 @@ returned over HTTP. The default file size limit is 1 MiB
 2 MiB (`BILLING_MAX_HTTP_BODY_SIZE`) to accommodate multipart framing. Set
 the latter above the file limit. Quarkus deletes temporary uploads at request
 end; do not log or retain passwords or private signing material.
+
+## Fiscal sequences and access keys
+
+Before cutover, stop any other writer to the physical series and obtain its
+last externally issued number. An administrator can initialize/advance a
+counter with `PUT /api/v1/emission-points/{id}/sequences/INVOICE?environment=TEST`
+and `{"lastUsed":125}`. The next accepted document will reserve 000000126.
+GET on the same URL reads the last committed number; it does not reserve one.
+An equal cutover is idempotent; decreases and allocation after 999999999 are
+conflicts. TEST and PRODUCTION have distinct series. A physical series can
+belong to only one tenant-owned counter even when another tenant has a
+matching RUC/profile; the second tenant receives a generic conflict.
+
+Allocation is one PostgreSQL upsert within the calling reactive transaction.
+The internal allocator never commits independently. A rollback releases the
+uncommitted reservation; committed numbers are never reused. The 49-digit
+SRI access key uses the issue date, type, issuer, environment, locations,
+sequence, saved eight-digit numeric code, normal issuance code 1, and
+Modulo 11. The saved numeric code and number will be persisted alongside
+document acceptance in the later issuance workflow.
