@@ -307,3 +307,34 @@ Duplicate notifications and late results do not create a new transition or
 downgrade a terminal document. An empty reply, timeout or ordinary retry is
 not a fiscal refusal. Competing actual writes must match the current version
 and state. The issuance, network and query endpoints are delivered separately.
+
+## Fiscal identification and exact amounts
+
+Use the dated catalog resolver before calculation. IDs and fiscal codes remain
+strings. The SRI [electronic billing page](https://www.sri.gob.ec/facturacion-electronica)
+explicitly states that company/public entity and certain foreign-person RUCs
+need not follow a specific checksum algorithm. For the baseline, RUC is
+13 ASCII digits, national ID 10 digits; no undocumented checksum rejection.
+Table 6 and Annexes 1, 3 and 10 of technical sheet 2.34 specify the typed
+identification codes and up-to-20-character receipt/withholding fields.
+Table 15 gives the dispatch recipient 10–20 and carrier 10–13 limits.
+The supported passport/foreign format is alphanumeric, not a numeric
+checksum. Final consumer 07 is allowed only for the invoice buyer with
+9999999999999 and a payable value no greater than USD 50 (section 9.10).
+
+The JSON adapter reads decimal tokens directly as BigDecimal; numeric
+strings and binary floating-point intermediates are not accepted. Quantity
+and unit price retain up to six decimals, money inputs up to two (technical
+sheet 2.34 §9.17). Multiply quantity by unit price exactly, reject discount
+over gross, subtract discount, then round the line net to two decimals using
+HALF_UP (1 × 1.005000 becomes 1.01). For VAT-only lines, the rounded net is
+the tax base; multiply by the documented percentage, divide by 100 and round
+each tax amount HALF_UP to two decimals. Group by family and rate code and
+sum rounded line amounts, never round a second time from aggregated raw
+tax. Supplied rate/base/amount and payment totals must match the recomputation.
+Credit adjustments, debit reason totals and withheld amounts use separate
+types; dispatch guides have no monetary total. Tax-on-tax, specific or
+variable rules require explicit later fiscal mapping instead of a guessed
+calculation. XSD-specific width and signature-stage validation belong to
+the XML story. The 15% arithmetic tests use fixture rates, not a claim of a
+current general rate.
