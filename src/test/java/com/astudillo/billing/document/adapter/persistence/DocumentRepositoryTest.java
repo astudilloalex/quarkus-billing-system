@@ -3,6 +3,10 @@ package com.astudillo.billing.document.adapter.persistence;
 import com.astudillo.billing.document.application.DocumentRepository;
 import com.astudillo.billing.artifact.application.ArtifactRepository;
 import com.astudillo.billing.artifact.domain.*;
+import com.astudillo.billing.job.application.*;
+import com.astudillo.billing.job.domain.*;
+import java.util.concurrent.atomic.AtomicReference;
+import static com.astudillo.billing.job.domain.JobKind.*;
 import com.astudillo.billing.shared.application.UseCaseFailure;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -40,6 +44,8 @@ class DocumentRepositoryTest {
     @Inject AccessKeyGenerator keys;
     @Inject DocumentRepository documents;
     @Inject ArtifactRepository artifacts;
+    @Inject JobRepository jobs;
+    @Inject JobRunner runner;
     UUID tenant,other,issuerId,pointId;
     FiscalDocument accepted;
 
@@ -187,6 +193,133 @@ class DocumentRepositoryTest {
         assertEquals(QUEUED,VertxContextSupport.subscribeAndAwait(()->documents.findDocument(tenant,id)).orElseThrow().state());
         VertxContextSupport.subscribeAndAwait(()->artifacts.storeOnce(tenant,id,RIDE_PDF,new byte[0]));
         assertEquals(0,VertxContextSupport.subscribeAndAwait(()->artifacts.read(tenant,id,RIDE_PDF)).orElseThrow().bytes().length);
+    }
+
+    @Test
+    void concurrentDueClaimsAreDisjointAndCompletedStop() throws Throwable {
+        Instant now=Instant.parse("1990-01-01T00:00:00Z");
+        var keys=new ArrayList<UUID>();
+        for(int i=0;i<4;i++) keys.add(enqueue(ISSUANCE,"claim-"+UUID.randomUUID(),now));
+        var future=enqueue(ISSUANCE,"future-"+UUID.randomUUID(),now.plusSeconds(1000));
+        try(var executor=Executors.newFixedThreadPool(2)) {
+            var a=executor.submit(()->claim(ISSUANCE,now,2));
+            var b=executor.submit(()->claim(ISSUANCE,now,2));
+            var first=a.get(20,TimeUnit.SECONDS);var second=b.get(20,TimeUnit.SECONDS);
+            var union=new HashSet<UUID>();
+            var all=new ArrayList<BillingJob>(first);all.addAll(second);
+            for(var job:all) {
+                assertTrue(union.add(job.id()),"One row must not have two active owners.");
+                assertNotNull(job.claimToken());assertEquals(JobStatus.CLAIMED,job.status());
+                assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.isCurrentClaim(job,now)));
+                assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.complete(job,now.plusSeconds(1))));
+            }
+            assertEquals(Set.copyOf(keys),union);
+        }
+        assertTrue(claim(ISSUANCE,now,10).isEmpty());
+        assertEquals(JobStatus.QUEUED,job(future).status());
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.findJob(other,future)).isEmpty());
+        var futureClaim=claim(ISSUANCE,now.plusSeconds(1000),10).getFirst();
+        assertEquals(future,futureClaim.id());
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.complete(futureClaim,now.plusSeconds(1001))));
+    }
+
+    @Test
+    void expiredLeaseIsRecoveredAndFailureBudgetIsFinite() throws Throwable {
+        Instant now=Instant.parse("1991-01-01T00:00:00Z");String key="recover-"+UUID.randomUUID();
+        UUID id=enqueue(AUTHORIZATION_LOOKUP,key,now);
+        var old=claim(AUTHORIZATION_LOOKUP,now,1).getFirst();
+        assertEquals(id,old.id());
+        var recoveryTime=now.plusSeconds(31);
+        assertFalse(VertxContextSupport.subscribeAndAwait(()->jobs.complete(old,recoveryTime)));
+        var current=claim(AUTHORIZATION_LOOKUP,recoveryTime,1).getFirst();
+        assertEquals(old.id(),current.id());assertNotEquals(old.claimToken(),current.claimToken());
+        assertEquals(2,current.attemptCount());
+        assertFalse(VertxContextSupport.subscribeAndAwait(()->jobs.complete(old,recoveryTime)));
+        assertFalse(VertxContextSupport.subscribeAndAwait(()->jobs.defer(old,recoveryTime,recoveryTime.plusSeconds(5))));
+        var poll= recoveryTime.plusSeconds(20);
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.defer(current,recoveryTime,poll)));
+        assertEquals(0,job(id).failureCount());
+        assertTrue(claim(AUTHORIZATION_LOOKUP,poll.minusSeconds(1),1).isEmpty());
+        var retry=new RetryPolicy(2,Duration.ofSeconds(5),Duration.ofSeconds(30));
+        var attempt=claim(AUTHORIZATION_LOOKUP,poll,1).getFirst();
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.fail(attempt,poll,FailureCategory.TRANSPORT,true,retry)));
+        assertEquals(JobStatus.QUEUED,job(id).status());assertEquals(poll.plusSeconds(5),job(id).dueAt());
+        assertEquals(1,job(id).failureCount());
+        assertTrue(claim(AUTHORIZATION_LOOKUP,poll.plusSeconds(4),1).isEmpty());
+        var last=claim(AUTHORIZATION_LOOKUP,poll.plusSeconds(5),1).getFirst();
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.fail(last,poll.plusSeconds(5),FailureCategory.PROTOCOL,true,retry)));
+        assertEquals(JobStatus.EXHAUSTED,job(id).status());assertEquals(2,job(id).failureCount());
+        assertEquals(FailureCategory.PROTOCOL,job(id).lastFailure());
+        assertFalse(VertxContextSupport.subscribeAndAwait(()->jobs.complete(last,poll.plusSeconds(6))));
+        assertTrue(claim(AUTHORIZATION_LOOKUP,poll.plusSeconds(100),10).isEmpty());
+        // New authorization lookup for the same logical key after a terminal attempt is allowed.
+        UUID newId=enqueue(AUTHORIZATION_LOOKUP,key,poll.plusSeconds(100));
+        assertNotEquals(id,newId);
+        var terminal=claim(AUTHORIZATION_LOOKUP,poll.plusSeconds(100),1).getFirst();
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.fail(terminal,poll.plusSeconds(100),
+            FailureCategory.LOCAL_PREPARATION,false,retry)));
+        assertEquals(JobStatus.FAILED,job(newId).status());
+    }
+
+    @Test
+    void enqueueCoalescesAndRollsBackWithDocumentTransaction() throws Throwable {
+        Instant now=Instant.parse("1992-01-01T00:00:00Z");String key="once-"+UUID.randomUUID();
+        AtomicReference<UUID> rolledBack=new AtomicReference<>();
+        UUID doc=accepted.identity().id();
+        assertThrows(IllegalStateException.class,()->VertxContextSupport.subscribeAndAwait(()->Panache.withTransaction(
+            () -> jobs.enqueue(tenant,doc,ISSUANCE,key,now).chain(id -> {
+                rolledBack.set(id);return Uni.createFrom().failure(new IllegalStateException("rollback fixture"));
+            }))));
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.findJob(tenant,rolledBack.get())).isEmpty());
+        UUID id=enqueue(ISSUANCE,key,now);
+        assertEquals(id,enqueue(ISSUANCE,key,now.plusSeconds(500)));
+        assertEquals(now,job(id).dueAt());
+        var c=claim(ISSUANCE,now,1).getFirst();assertEquals(id,c.id());
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.complete(c,now)));
+    }
+
+    @Test
+    void runnerCommitsLeaseBeforeFakeHandlerAndDoesNotKeepTransactionOpen() throws Throwable {
+        Instant past=Instant.parse("1993-01-01T00:00:00Z");
+        UUID id=enqueue(ISSUANCE,"handler-"+UUID.randomUUID(),past);
+        var observed=new AtomicReference<UUID>();
+        var handlerFailure=new AtomicReference<Throwable>();
+        var fake=new JobHandler() {
+            @Override public JobKind kind() {return ISSUANCE;}
+            @Override public Uni<Result> handle(BillingJob claim) {
+                return Panache.withSession(()->Panache.getSession().chain(session -> {
+                    assertNull(session.currentTransaction(),"Handler must not run in claim transaction.");
+                    // Read from a separate Vert.x context/thread to prove committed visibility.
+                    var context=io.vertx.core.Vertx.currentContext();
+                    return Uni.createFrom().completionStage(CompletableFuture.supplyAsync(()->{
+                        try {return VertxContextSupport.subscribeAndAwait(
+                            () -> jobs.findJob(tenant,id)).orElseThrow();}
+                        catch(Throwable t) {throw new CompletionException(t);}
+                    })).emitOn(task->context.runOnContext(ignored->task.run()));
+                })).map(stored -> {
+                    assertEquals(id,claim.id());assertEquals(claim.claimToken(),stored.claimToken());
+                    assertEquals(JobStatus.CLAIMED,stored.status());observed.set(claim.id());
+                    return (Result)new Completed();
+                }).onFailure().invoke(handlerFailure::set);
+            }
+        };
+        VertxContextSupport.subscribeAndAwait(()->runner.runBatch(List.of(fake)));
+        assertNull(handlerFailure.get(),()->"Fake handler failed: "+handlerFailure.get());
+        assertEquals(id,observed.get());assertEquals(JobStatus.COMPLETED,job(id).status());
+    }
+
+    UUID enqueue(JobKind kind,String businessKey,Instant due) throws Throwable {
+        return VertxContextSupport.subscribeAndAwait(()->Panache.withTransaction(
+            ()->jobs.enqueue(tenant,accepted.identity().id(),kind,businessKey,due)));
+    }
+
+    BillingJob job(UUID id) throws Throwable {
+        return VertxContextSupport.subscribeAndAwait(()->jobs.findJob(tenant,id)).orElseThrow();
+    }
+
+    List<BillingJob> claim(JobKind kind,Instant now,int batch) throws Exception {
+        try {return VertxContextSupport.subscribeAndAwait(()->jobs.claimDue(Set.of(kind),now,Duration.ofSeconds(30),batch));}
+        catch(Throwable t) {throw t instanceof Exception e?e:new RuntimeException(t);}
     }
 
     private static byte[] pdfFixture() {
