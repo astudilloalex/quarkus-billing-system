@@ -156,3 +156,25 @@ issuer; the fixture is absent from the packaged application. The Gradle tests
 start their own loopback issuer with ephemeral signing keys and verify actual
 OIDC signature, issuer, audience, expiry and tenant/role behavior against the
 configured real PostgreSQL. No production credentials are needed.
+
+## Issuer configuration
+
+With the local identity fixture and the seeded active tenant, obtain a
+`billing-admin` token (use `role=billing-admin` in the fixture request).
+Register a synthetic issuer:
+
+```sh
+curl -i -X POST http://localhost:8080/api/v1/issuers \\
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \\
+  -d '{"taxId":"0190000000001","legalName":"Demo Issuer","headOfficeAddress":"Cuenca","environment":"TEST"}'
+```
+
+The response is 201 with the registered issuer and a `Location` header.
+All billing roles can GET that URL and list `/api/v1/issuers`. The list
+defaults to 20 active records, ordered by UUID; pass the returned
+`nextCursor` as `cursor` to continue, or `status=INACTIVE` for inactive
+records. A PATCH by an administrator updates only supplied mutable members;
+optional nullable strings may be cleared with JSON null. Setting
+`status: INACTIVE` keeps historical lookup available. Ownership and tax ID
+are immutable, and tenant override fields are rejected. See `/q/openapi`
+for request schemas and the mapping from the pinned Spanish field names.

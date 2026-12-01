@@ -3,7 +3,80 @@ info:
   title: Quarkus Billing API
   version: 1.0.0
   description: English business API under /api/v1. UUIDs use strings, timestamps use explicit UTC instants, and SRI XML and SOAP retain their official vocabulary.
-paths: {}
+paths:
+  /api/v1/issuers:
+    post:
+      summary: Register an issuer for the authenticated tenant
+      description: Requires billing-admin. Ownership, ID, status and timestamps are assigned by the server.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/IssuerCreate'}
+            example: {taxId: '0190000000001', legalName: Demo Issuer, headOfficeAddress: Cuenca, environment: TEST}
+      responses:
+        '201':
+          description: Issuer registered.
+          headers:
+            Location: {schema: {type: string, format: uri}, description: URL of the registered issuer.}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/IssuerView'}}
+        '401': {description: Authentication required.}
+        '403': {description: Insufficient permission.}
+        '409':
+          description: Tax ID already registered for this tenant.
+          content:
+            application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+    get:
+      summary: List issuers owned by the authenticated tenant
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: cursor, in: query, schema: {type: string, format: uuid}, description: Last UUID from the previous page.}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - {name: status, in: query, schema: {type: string, enum: [ACTIVE, INACTIVE], default: ACTIVE}}
+      responses:
+        '200':
+          description: Issuers sorted by UUID; null nextCursor on the final page.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/IssuerList'}}
+  /api/v1/issuers/{issuerId}:
+    parameters:
+      - {name: issuerId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      summary: Read an issuer within the authenticated tenant
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Issuer configuration including inactive records.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/IssuerView'}}
+        '404':
+          description: Missing or foreign issuer.
+          content:
+            application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
+    patch:
+      summary: Update an issuer configuration or softly deactivate it
+      description: Requires billing-admin. Omitted members are unchanged. Nullable strings may be explicitly cleared; ID, tax ID and tenant cannot be changed.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/IssuerPatch'}
+            example: {tradeName: Demo Store, status: INACTIVE}
+      responses:
+        '200':
+          description: Updated configuration.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/IssuerView'}}
+        '403': {description: Insufficient permission.}
+        '404':
+          description: Missing or foreign issuer.
+          content:
+            application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
 components:
   securitySchemes:
     bearerAuth:
@@ -12,6 +85,41 @@ components:
       bearerFormat: JWT
       description: OIDC access token with a tenant_id UUID and billing realm roles.
   schemas:
+    IssuerCreate:
+      type: object
+      required: [taxId, legalName, headOfficeAddress]
+      additionalProperties: false
+      properties:
+        taxId: {type: string, pattern: '^[0-9]{13}$', description: Issuer RUC (reference ruc). Leading zeroes retained., example: '0190000000001'}
+        legalName: {type: string, minLength: 1, maxLength: 300, description: Legal name (reference razonSocial).}
+        tradeName: {type: [string, 'null'], maxLength: 300, description: Trade name (reference nombreComercial).}
+        headOfficeAddress: {type: string, minLength: 1, description: Head office address (reference direccionMatriz).}
+        accountingRequired: {type: boolean, default: false, description: Accounting obligation (reference obligadoContabilidad).}
+        specialTaxpayerNumber: {type: [string, 'null'], maxLength: 20, description: Special taxpayer number (reference contribuyenteEspecial).}
+        withholdingAgentCode: {type: [string, 'null'], maxLength: 5, description: Withholding agent code (reference agenteRetencion).}
+        rimpeTaxpayer: {type: boolean, default: false, description: RIMPE flag (reference contribuyenteRimpe).}
+        environment: {type: string, enum: [TEST, PRODUCTION], default: TEST, description: SRI environment (reference ambiente); TEST maps to 1 and PRODUCTION to 2.}
+    IssuerPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        legalName: {type: string, minLength: 1, maxLength: 300, description: Legal name (reference razonSocial).}
+        tradeName: {type: [string, 'null'], maxLength: 300, description: Trade name (reference nombreComercial).}
+        headOfficeAddress: {type: string, minLength: 1, description: Head office address (reference direccionMatriz).}
+        accountingRequired: {type: boolean, default: false, description: Accounting obligation (reference obligadoContabilidad).}
+        specialTaxpayerNumber: {type: [string, 'null'], maxLength: 20, description: Special taxpayer number (reference contribuyenteEspecial).}
+        withholdingAgentCode: {type: [string, 'null'], maxLength: 5, description: Withholding agent code (reference agenteRetencion).}
+        rimpeTaxpayer: {type: boolean, default: false, description: RIMPE flag (reference contribuyenteRimpe).}
+        environment: {type: string, enum: [TEST, PRODUCTION], default: TEST, description: SRI environment (reference ambiente); TEST maps to 1 and PRODUCTION to 2.}
+        status: {type: string, enum: [ACTIVE, INACTIVE], description: Soft deactivation (reference estado).}
+    IssuerList:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/IssuerView'}
+        nextCursor: {type: [string, 'null'], format: uuid}
     FieldError:
       type: object
       required: [field, message]
