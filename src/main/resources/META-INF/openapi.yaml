@@ -1,0 +1,45 @@
+openapi: 3.1.0
+info:
+  title: Quarkus Billing API
+  version: 1.0.0
+  description: English business API under /api/v1. UUIDs use strings, timestamps use explicit UTC instants, and SRI XML and SOAP retain their official vocabulary.
+paths: {}
+components:
+  schemas:
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field: {type: string, example: legalName}
+        message: {type: string, example: Legal name is required.}
+    Problem:
+      type: object
+      required: [type, title, status, detail, instance, code]
+      properties:
+        type: {type: string, format: uri-reference, example: 'about:blank'}
+        title: {type: string, example: Unprocessable Content}
+        status: {type: integer, example: 422}
+        detail: {type: string, example: One or more fields are invalid.}
+        instance: {type: string, format: uri-reference, example: /api/v1/issuers}
+        code: {type: string, example: VALIDATION_FAILED}
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldError'
+  responses:
+    ValidationFailure:
+      description: A well-formed request violates field or business constraints.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Unprocessable Content
+            status: 422
+            detail: One or more fields are invalid.
+            instance: /api/v1/issuers
+            code: VALIDATION_FAILED
+            errors:
+              - field: legalName
+                message: Legal name is required.

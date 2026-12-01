@@ -46,3 +46,5 @@ The fast-jar entry point is `build/quarkus-app/quarkus-run.jar`. Keep the **enti
 Use the same health and OpenAPI checks above against the packaged application.
 
 Run `./gradlew test` for the JVM tests.
+
+See [architecture and HTTP conventions](docs/architecture.md).
