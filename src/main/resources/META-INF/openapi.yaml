@@ -85,6 +85,30 @@ components:
       bearerFormat: JWT
       description: OIDC access token with a tenant_id UUID and billing realm roles.
   schemas:
+    EntryView:
+      type: object
+      required: [code, description, classification, effectiveFrom, effectiveUntil, sourceUrl, sourceRevision, sourceSection, applicationData]
+      properties:
+        code: {type: string, example: '01'}
+        description: {type: string, example: Payment outside the financial system}
+        parentCode: {type: string, description: Tax family code for compound entries only.}
+        taxFamily: {type: string, description: Tax family name for compound entries only.}
+        percentage: {type: number, description: Defined numeric percentage only.}
+        classification: {type: string, description: Distinguishes ordinary rates, zero, exempt, outside scope and application data.}
+        effectiveFrom: {type: [string, 'null'], format: date}
+        effectiveUntil: {type: [string, 'null'], format: date}
+        sourceUrl: {type: string, format: uri}
+        sourceRevision: {type: string}
+        sourceSection: {type: string}
+        applicationData: {type: boolean}
+    CatalogPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/EntryView'}
+        nextCursor: {type: [string, 'null'], format: uuid}
     EstablishmentViewList:
       type: object
       required: [items, nextCursor]
