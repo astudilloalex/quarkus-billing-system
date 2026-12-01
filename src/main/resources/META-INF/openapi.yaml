@@ -1,0 +1,231 @@
+openapi: 3.1.0
+info:
+  title: Quarkus Billing API
+  version: 1.0.0
+  description: English business API under /api/v1. UUIDs use strings, timestamps use explicit UTC instants, and SRI XML and SOAP retain their official vocabulary.
+paths:
+  /api/v1/issuers:
+    post:
+      summary: Register an issuer for the authenticated tenant
+      description: Requires billing-admin. Ownership, ID, status and timestamps are assigned by the server.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/IssuerCreate'}
+            example: {taxId: '0190000000001', legalName: Demo Issuer, headOfficeAddress: Cuenca, environment: TEST}
+      responses:
+        '201':
+          description: Issuer registered.
+          headers:
+            Location: {schema: {type: string, format: uri}, description: URL of the registered issuer.}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/IssuerView'}}
+        '401': {description: Authentication required.}
+        '403': {description: Insufficient permission.}
+        '409':
+          description: Tax ID already registered for this tenant.
+          content:
+            application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+    get:
+      summary: List issuers owned by the authenticated tenant
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: cursor, in: query, schema: {type: string, format: uuid}, description: Last UUID from the previous page.}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - {name: status, in: query, schema: {type: string, enum: [ACTIVE, INACTIVE], default: ACTIVE}}
+      responses:
+        '200':
+          description: Issuers sorted by UUID; null nextCursor on the final page.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/IssuerList'}}
+  /api/v1/issuers/{issuerId}:
+    parameters:
+      - {name: issuerId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      summary: Read an issuer within the authenticated tenant
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Issuer configuration including inactive records.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/IssuerView'}}
+        '404':
+          description: Missing or foreign issuer.
+          content:
+            application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
+    patch:
+      summary: Update an issuer configuration or softly deactivate it
+      description: Requires billing-admin. Omitted members are unchanged. Nullable strings may be explicitly cleared; ID, tax ID and tenant cannot be changed.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/IssuerPatch'}
+            example: {tradeName: Demo Store, status: INACTIVE}
+      responses:
+        '200':
+          description: Updated configuration.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/IssuerView'}}
+        '403': {description: Insufficient permission.}
+        '404':
+          description: Missing or foreign issuer.
+          content:
+            application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: OIDC access token with a tenant_id UUID and billing realm roles.
+  schemas:
+    SequenceCutover:
+      type: object
+      required: [lastUsed]
+      additionalProperties: false
+      properties:
+        lastUsed: {type: integer, minimum: 0, maximum: 999999999, example: 125}
+    EntryView:
+      type: object
+      required: [code, description, classification, effectiveFrom, effectiveUntil, sourceUrl, sourceRevision, sourceSection, applicationData]
+      properties:
+        code: {type: string, example: '01'}
+        description: {type: string, example: Payment outside the financial system}
+        parentCode: {type: string, description: Tax family code for compound entries only.}
+        taxFamily: {type: string, description: Tax family name for compound entries only.}
+        percentage: {type: number, description: Defined numeric percentage only.}
+        classification: {type: string, description: Distinguishes ordinary rates, zero, exempt, outside scope and application data.}
+        effectiveFrom: {type: [string, 'null'], format: date}
+        effectiveUntil: {type: [string, 'null'], format: date}
+        sourceUrl: {type: string, format: uri}
+        sourceRevision: {type: string}
+        sourceSection: {type: string}
+        applicationData: {type: boolean}
+    CatalogPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/EntryView'}
+        nextCursor: {type: [string, 'null'], format: uuid}
+    EstablishmentViewList:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/EstablishmentView'}
+        nextCursor: {type: [string, 'null'], format: uuid}
+    PointViewList:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/PointView'}
+        nextCursor: {type: [string, 'null'], format: uuid}
+    EstablishmentCreate:
+      type: object
+      required: [code, address]
+      additionalProperties: false
+      properties:
+        code: {type: string, pattern: '^[0-9]{3}$', example: '001'}
+        address: {type: string, minLength: 1, example: Cuenca}
+    EstablishmentPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        address: {type: string, minLength: 1}
+        status: {type: string, enum: [ACTIVE, INACTIVE]}
+    PointCreate:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        code: {type: string, pattern: '^[0-9]{3}$', example: '002'}
+        description: {type: [string, 'null'], maxLength: 100, example: Main counter}
+    PointPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        description: {type: [string, 'null'], maxLength: 100}
+        status: {type: string, enum: [ACTIVE, INACTIVE]}
+    IssuerCreate:
+      type: object
+      required: [taxId, legalName, headOfficeAddress]
+      additionalProperties: false
+      properties:
+        taxId: {type: string, pattern: '^[0-9]{13}$', description: Issuer RUC (reference ruc). Leading zeroes retained., example: '0190000000001'}
+        legalName: {type: string, minLength: 1, maxLength: 300, description: Legal name (reference razonSocial).}
+        tradeName: {type: [string, 'null'], maxLength: 300, description: Trade name (reference nombreComercial).}
+        headOfficeAddress: {type: string, minLength: 1, description: Head office address (reference direccionMatriz).}
+        accountingRequired: {type: boolean, default: false, description: Accounting obligation (reference obligadoContabilidad).}
+        specialTaxpayerNumber: {type: [string, 'null'], maxLength: 20, description: Special taxpayer number (reference contribuyenteEspecial).}
+        withholdingAgentCode: {type: [string, 'null'], maxLength: 5, description: Withholding agent code (reference agenteRetencion).}
+        rimpeTaxpayer: {type: boolean, default: false, description: RIMPE flag (reference contribuyenteRimpe).}
+        environment: {type: string, enum: [TEST, PRODUCTION], default: TEST, description: SRI environment (reference ambiente); TEST maps to 1 and PRODUCTION to 2.}
+    IssuerPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        legalName: {type: string, minLength: 1, maxLength: 300, description: Legal name (reference razonSocial).}
+        tradeName: {type: [string, 'null'], maxLength: 300, description: Trade name (reference nombreComercial).}
+        headOfficeAddress: {type: string, minLength: 1, description: Head office address (reference direccionMatriz).}
+        accountingRequired: {type: boolean, default: false, description: Accounting obligation (reference obligadoContabilidad).}
+        specialTaxpayerNumber: {type: [string, 'null'], maxLength: 20, description: Special taxpayer number (reference contribuyenteEspecial).}
+        withholdingAgentCode: {type: [string, 'null'], maxLength: 5, description: Withholding agent code (reference agenteRetencion).}
+        rimpeTaxpayer: {type: boolean, default: false, description: RIMPE flag (reference contribuyenteRimpe).}
+        environment: {type: string, enum: [TEST, PRODUCTION], default: TEST, description: SRI environment (reference ambiente); TEST maps to 1 and PRODUCTION to 2.}
+        status: {type: string, enum: [ACTIVE, INACTIVE], description: Soft deactivation (reference estado).}
+    IssuerList:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/IssuerView'}
+        nextCursor: {type: [string, 'null'], format: uuid}
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field: {type: string, example: legalName}
+        message: {type: string, example: Legal name is required.}
+    Problem:
+      type: object
+      required: [type, title, status, detail, instance, code]
+      properties:
+        type: {type: string, format: uri-reference, example: 'about:blank'}
+        title: {type: string, example: Unprocessable Content}
+        status: {type: integer, example: 422}
+        detail: {type: string, example: One or more fields are invalid.}
+        instance: {type: string, format: uri-reference, example: /api/v1/issuers}
+        code: {type: string, example: VALIDATION_FAILED}
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldError'
+  responses:
+    ValidationFailure:
+      description: A well-formed request violates field or business constraints.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Unprocessable Content
+            status: 422
+            detail: One or more fields are invalid.
+            instance: /api/v1/issuers
+            code: VALIDATION_FAILED
+            errors:
+              - field: legalName
+                message: Legal name is required.

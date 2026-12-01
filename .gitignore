@@ -1,0 +1,6 @@
+.gradle/
+build/
+.quarkus/
+.idea/
+*.iml
+.env
