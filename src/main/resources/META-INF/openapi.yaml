@@ -5,6 +5,12 @@ info:
   description: English business API under /api/v1. UUIDs use strings, timestamps use explicit UTC instants, and SRI XML and SOAP retain their official vocabulary.
 paths: {}
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: OIDC access token with a tenant_id UUID and billing realm roles.
   schemas:
     FieldError:
       type: object

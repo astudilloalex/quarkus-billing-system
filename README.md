@@ -99,3 +99,60 @@ configuration, never source control. Disable automatic Dev Services as the
 tests exercise the real configured PostgreSQL instance. To reset the local
 fixtures, stop the application and recreate the disposable database/cluster;
 there is no automatic Flyway clean.
+
+## Authentication and tenant provisioning
+
+Business requests require an OIDC access token in the
+`Authorization: Bearer <token>` header. Set
+`BILLING_OIDC_ISSUER` to the trusted provider's exact issuer URL and
+`BILLING_OIDC_AUDIENCE` to the API's accepted audience. Quarkus verifies the
+signature against discovery/JWKS, issuer, audience, and expiration. Configure
+the identity provider to include a string UUID `tenant_id`, a nonempty
+`sub` and the following roles in `realm_access.roles`:
+
+| Role | Read | Billing commands | Configuration |
+| --- | --- | --- | --- |
+| billing-reader | yes | no | no |
+| billing-writer | yes | yes | no |
+| billing-admin | yes | yes | yes |
+
+Provision an active `billing.tenants` row with the same UUID (see the seed
+script above); a signed identity without an active tenant or with insufficient
+role returns 403. Invalid, missing or expired tokens return 401 with the Bearer
+challenge. All tenant-owned resource queries must use the verified tenant UUID
+and resource UUID (or the verified owner chain); foreign and nonexistent IDs
+are indistinguishable (404). Header, body, and query tenant values do not
+change the authenticated tenant. Users, passwords and service accounts are
+administered at the identity provider; no local login or superadmin API.
+
+Each incoming business operation must resolve `OidcCaller.require(READ |
+COMMAND | CONFIGURE)` before passing a `CallerContext` to its use case. This
+resolves the active tenant through the nonblocking registry; the signed
+claim, never the request, scopes repositories. Management endpoints under
+`/q` have separate security configuration.
+
+For disposable local development only, start the loopback fixture in another
+terminal (the source lives in the test tree, its RSA keys are generated anew
+and never committed):
+
+```sh
+java src/test/java/com/astudillo/billing/tenant/adapter/oidc/LocalOidcServer.java 9000
+```
+
+Then set the local issuer/audience and obtain a short-lived synthetic token:
+
+```sh
+export BILLING_OIDC_ISSUER=http://127.0.0.1:9000
+export BILLING_OIDC_AUDIENCE=billing-local
+TOKEN=$(curl -fsS 'http://127.0.0.1:9000/fixture/token?tenant=00000000-0000-4000-8000-000000000001&role=billing-reader' | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+./gradlew quarkusDev
+```
+
+Run the JVM package locally with `java -Dquarkus.profile=local -jar
+build/quarkus-app/quarkus-run.jar`. The fixture is a disposable token issuer,
+not an identity provider for real tenants: it binds only to loopback, uses
+synthetic claims, and disappears when stopped. Production uses a trusted HTTPS
+issuer; the fixture is absent from the packaged application. The Gradle tests
+start their own loopback issuer with ephemeral signing keys and verify actual
+OIDC signature, issuer, audience, expiry and tenant/role behavior against the
+configured real PostgreSQL. No production credentials are needed.
