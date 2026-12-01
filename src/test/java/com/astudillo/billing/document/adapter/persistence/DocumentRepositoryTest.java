@@ -1,6 +1,12 @@
 package com.astudillo.billing.document.adapter.persistence;
 
 import com.astudillo.billing.document.application.DocumentRepository;
+import com.astudillo.billing.artifact.application.ArtifactRepository;
+import com.astudillo.billing.artifact.domain.*;
+import com.astudillo.billing.shared.application.UseCaseFailure;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import static com.astudillo.billing.artifact.domain.ArtifactKind.*;
 import com.astudillo.billing.document.domain.*;
 import com.astudillo.billing.issuer.application.IssuerRepository;
 import com.astudillo.billing.issuer.domain.Issuer;
@@ -33,6 +39,7 @@ class DocumentRepositoryTest {
     @Inject SequenceService sequences;
     @Inject AccessKeyGenerator keys;
     @Inject DocumentRepository documents;
+    @Inject ArtifactRepository artifacts;
     UUID tenant,other,issuerId,pointId;
     FiscalDocument accepted;
 
@@ -124,6 +131,83 @@ class DocumentRepositoryTest {
         var doc=VertxContextSupport.subscribeAndAwait(() -> documents.findDocument(tenant,accepted.identity().id())).orElseThrow();
         assertEquals(2,doc.version());
         assertEquals(3,VertxContextSupport.subscribeAndAwait(() -> documents.history(tenant,accepted.identity().id())).size());
+    }
+
+    @Test
+    void artifactRoundTripAndTenantScope() throws Throwable {
+        var id=accepted.identity().id();
+        byte[] xml="<?xml version=\"1.0\"?><factura>Café &amp; libros</factura>".getBytes(StandardCharsets.UTF_8);
+        byte[] pdf=pdfFixture();
+        for(var kind:ArtifactKind.values()) {
+            byte[] input=kind==RIDE_PDF?pdf:xml;
+            var metadata=VertxContextSupport.subscribeAndAwait(() -> artifacts.storeOnce(tenant,id,kind,input));
+            var artifact=VertxContextSupport.subscribeAndAwait(() -> artifacts.read(tenant,id,kind)).orElseThrow();
+            assertEquals(metadata,artifact.metadata());
+            assertArrayEquals(input,artifact.bytes());
+            artifact.bytes()[0]=0;
+            assertArrayEquals(input,artifact.bytes());
+            assertEquals(kind.mediaType(),metadata.mediaType());
+            assertEquals(input.length,metadata.byteLength());
+            assertEquals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(input)),metadata.sha256());
+            assertEquals(metadata,VertxContextSupport.subscribeAndAwait(() -> artifacts.metadata(tenant,id,kind)).orElseThrow());
+            assertTrue(VertxContextSupport.subscribeAndAwait(() -> artifacts.read(other,id,kind)).isEmpty());
+            assertTrue(VertxContextSupport.subscribeAndAwait(() -> artifacts.metadata(other,id,kind)).isEmpty());
+        }
+        assertEquals(4,VertxContextSupport.subscribeAndAwait(() -> artifacts.listMetadata(tenant,id)).size());
+        assertTrue(VertxContextSupport.subscribeAndAwait(() -> artifacts.listMetadata(other,id)).isEmpty());
+        var denied=assertThrows(UseCaseFailure.class,()->VertxContextSupport.subscribeAndAwait(
+            () -> artifacts.storeOnce(other,id,SIGNED_XML,xml)));
+        assertEquals("DOCUMENT_NOT_FOUND",denied.code());
+    }
+
+    @Test
+    void concurrentArtifactWritesCoalesceAndConflictPreservesFirst() throws Throwable {
+        var id=accepted.identity().id();
+        byte[] bytes="<factura>á</factura>".getBytes(StandardCharsets.UTF_8);
+        try(var executor=Executors.newFixedThreadPool(2)) {
+            var a=executor.submit(()->store(id,bytes));var b=executor.submit(()->store(id,bytes));
+            assertEquals(a.get(20,TimeUnit.SECONDS),b.get(20,TimeUnit.SECONDS));
+        }
+        assertEquals(1,VertxContextSupport.subscribeAndAwait(() -> artifacts.listMetadata(tenant,id)).size());
+        var conflict=assertThrows(UseCaseFailure.class,()->VertxContextSupport.subscribeAndAwait(
+            () -> artifacts.storeOnce(tenant,id,SIGNED_XML,new byte[]{9})));
+        assertEquals("ARTIFACT_INTEGRITY_CONFLICT",conflict.code());
+        assertArrayEquals(bytes,VertxContextSupport.subscribeAndAwait(()->artifacts.read(tenant,id,SIGNED_XML)).orElseThrow().bytes());
+    }
+
+    @Test
+    void artifactAndLifecycleRollbackAndEmptyArtifactAreDistinct() throws Throwable {
+        var id=accepted.identity().id();
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->artifacts.read(tenant,id,RIDE_PDF)).isEmpty());
+        assertThrows(IllegalStateException.class,()->VertxContextSupport.subscribeAndAwait(() ->
+            Panache.withTransaction(() -> documents.transition(tenant,id,0,QUEUED,command(CLAIM))
+                .chain(result -> artifacts.storeOnce(tenant,id,SIGNED_XML,new byte[]{1,2,3}))
+                .chain(metadata -> Uni.createFrom().failure(new IllegalStateException("rollback fixture"))))));
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->artifacts.read(tenant,id,SIGNED_XML)).isEmpty());
+        assertEquals(QUEUED,VertxContextSupport.subscribeAndAwait(()->documents.findDocument(tenant,id)).orElseThrow().state());
+        VertxContextSupport.subscribeAndAwait(()->artifacts.storeOnce(tenant,id,RIDE_PDF,new byte[0]));
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->artifacts.read(tenant,id,RIDE_PDF)).orElseThrow().bytes().length);
+    }
+
+    private static byte[] pdfFixture() {
+        var file=new StringBuilder("%PDF-1.4\n");
+        var offsets=new ArrayList<Integer>();
+        for(String object:List.of("<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>")) {
+            offsets.add(file.length());
+            file.append(offsets.size()).append(" 0 obj\n").append(object).append("\nendobj\n");
+        }
+        int xref=file.length();
+        file.append("xref\n0 4\n0000000000 65535 f \n");
+        offsets.forEach(offset->file.append(String.format(Locale.ROOT,"%010d 00000 n \n",offset)));
+        file.append("trailer\n<< /Root 1 0 R /Size 4 >>\nstartxref\n").append(xref).append("\n%%EOF\n");
+        return file.toString().getBytes(StandardCharsets.US_ASCII);
+    }
+
+    ArtifactMetadata store(UUID id,byte[] bytes) throws Exception {
+        try {return VertxContextSupport.subscribeAndAwait(()->artifacts.storeOnce(tenant,id,SIGNED_XML,bytes));}
+        catch(Throwable t) {throw t instanceof Exception e?e:new RuntimeException(t);}
     }
 
     DocumentRepository.Outcome attempt(TransitionCommand.Signal signal) throws Exception {
