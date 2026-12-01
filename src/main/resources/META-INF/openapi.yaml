@@ -85,6 +85,12 @@ components:
       bearerFormat: JWT
       description: OIDC access token with a tenant_id UUID and billing realm roles.
   schemas:
+    SequenceCutover:
+      type: object
+      required: [lastUsed]
+      additionalProperties: false
+      properties:
+        lastUsed: {type: integer, minimum: 0, maximum: 999999999, example: 125}
     EntryView:
       type: object
       required: [code, description, classification, effectiveFrom, effectiveUntil, sourceUrl, sourceRevision, sourceSection, applicationData]
