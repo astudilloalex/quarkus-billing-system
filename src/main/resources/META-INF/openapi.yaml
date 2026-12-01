@@ -85,6 +85,48 @@ components:
       bearerFormat: JWT
       description: OIDC access token with a tenant_id UUID and billing realm roles.
   schemas:
+    EstablishmentViewList:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/EstablishmentView'}
+        nextCursor: {type: [string, 'null'], format: uuid}
+    PointViewList:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/PointView'}
+        nextCursor: {type: [string, 'null'], format: uuid}
+    EstablishmentCreate:
+      type: object
+      required: [code, address]
+      additionalProperties: false
+      properties:
+        code: {type: string, pattern: '^[0-9]{3}$', example: '001'}
+        address: {type: string, minLength: 1, example: Cuenca}
+    EstablishmentPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        address: {type: string, minLength: 1}
+        status: {type: string, enum: [ACTIVE, INACTIVE]}
+    PointCreate:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        code: {type: string, pattern: '^[0-9]{3}$', example: '002'}
+        description: {type: [string, 'null'], maxLength: 100, example: Main counter}
+    PointPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        description: {type: [string, 'null'], maxLength: 100}
+        status: {type: string, enum: [ACTIVE, INACTIVE]}
     IssuerCreate:
       type: object
       required: [taxId, legalName, headOfficeAddress]

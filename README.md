@@ -178,3 +178,22 @@ optional nullable strings may be cleared with JSON null. Setting
 `status: INACTIVE` keeps historical lookup available. Ownership and tax ID
 are immutable, and tenant override fields are rejected. See `/q/openapi`
 for request schemas and the mapping from the pinned Spanish field names.
+
+## Establishments and emission points
+
+Create an establishment under the issuer with
+`POST /api/v1/issuers/{issuerId}/establishments` and
+`{"code":"001","address":"Cuenca"}`. Use its returned ID to register a point
+at `POST /api/v1/establishments/{establishmentId}/emission-points` with
+`{"code":"002","description":"Main counter"}`. Both return 201 and a
+retrievable Location. Administrators can PATCH address/description and
+status; all roles can read. Each collection uses the issuer's UUID keyset
+pagination convention. Codes and parent links cannot change.
+
+A point is eligible for issuance only when the issuer, establishment and
+point are all active. Inactive ancestors prevent new child creation, but
+existing records remain readable and preserve their own status when an
+ancestor is reactivated. Creating or editing locations does not consume
+fiscal numbers. The pinned upstream creation service creates an establishment
+implicitly and initializes sequences; the migration deliberately makes those
+operations explicit and leaves numbering to the sequence story.

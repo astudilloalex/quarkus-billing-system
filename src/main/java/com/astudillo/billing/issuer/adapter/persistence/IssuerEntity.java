@@ -48,7 +48,7 @@ public class IssuerEntity {
         updatedAt = issuer.updatedAt();
     }
 
-    Issuer toDomain() {
+    public Issuer toDomain() {
         return new Issuer(id, tenantId, taxId, legalName, tradeName, headOfficeAddress, accountingRequired,
                 specialTaxpayerNumber, withholdingAgentCode, rimpeTaxpayer, environment, status, createdAt, updatedAt);
     }
