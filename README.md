@@ -338,3 +338,25 @@ variable rules require explicit later fiscal mapping instead of a guessed
 calculation. XSD-specific width and signature-stage validation belong to
 the XML story. The 15% arithmetic tests use fixture rates, not a claim of a
 current general rate.
+
+## Fiscal artifacts
+
+The artifact port stores immutable binary payloads in PostgreSQL rather than
+reference-style filesystem paths (pinned `xml-storage.service.ts`, method
+`saveAllXmls`). Each tenant/document/kind is unique; the scoped foreign key
+prevents cross-tenant attachment. The runtime role cannot update or delete
+artifacts. Store-once returns the original metadata for exactly identical
+bytes; a different payload produces `ARTIFACT_INTEGRITY_CONFLICT` without
+changing it. Database checks validate SHA-256, length and media type.
+Metadata projections never select the content column. A write joins an
+existing reactive transaction, or starts a transaction for a standalone
+write. A missing artifact is distinct from present zero-length content.
+
+The four kinds are unsigned XML, exact signed XML, the returned authorization
+element (not the SOAP envelope or a reconstructed document), and RIDE PDF.
+The storage port never interprets or regenerates bytes or opens a client
+path. Document workflows produce/validate the correct payload at each stage.
+
+Run `./gradlew test --tests '*DocumentRepositoryTest' --console=plain` with
+the local PostgreSQL setup above for bytes, digest, metadata, concurrent
+idempotence, cross-tenant isolation, conflict and transaction rollback proof.
