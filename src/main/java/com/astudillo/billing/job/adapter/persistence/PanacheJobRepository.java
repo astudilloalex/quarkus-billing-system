@@ -1,0 +1,108 @@
+package com.astudillo.billing.job.adapter.persistence;
+
+import com.astudillo.billing.job.application.JobRepository;
+import com.astudillo.billing.job.domain.*;
+import com.astudillo.billing.shared.application.UseCaseFailure;
+import io.quarkus.hibernate.reactive.panache.*;
+import io.smallrye.mutiny.Uni;
+import jakarta.enterprise.context.ApplicationScoped;
+import java.time.*;
+import java.util.*;
+
+@ApplicationScoped
+public class PanacheJobRepository implements JobRepository,PanacheRepositoryBase<JobEntity,UUID> {
+    private static final String ENQUEUE="""
+        WITH inserted AS (
+            INSERT INTO billing.billing_jobs AS existing
+                (id,tenant_id,document_id,kind,business_key,status,due_at)
+            SELECT :id,:tenant,:document,:kind,:key,'QUEUED',:due
+            FROM billing.fiscal_documents WHERE tenant_id=:tenant AND id=:document
+            ON CONFLICT (tenant_id,kind,business_key) WHERE status IN ('QUEUED','CLAIMED')
+            DO UPDATE SET due_at=existing.due_at WHERE existing.document_id=EXCLUDED.document_id
+            RETURNING id
+        ) SELECT id FROM inserted
+        """;
+    private static final String CLAIM="""
+        WITH candidates AS (
+            SELECT id FROM billing.billing_jobs
+            WHERE ((kind='ISSUANCE' AND :issuance) OR (kind='AUTHORIZATION_LOOKUP' AND :lookup))
+            AND ((status='QUEUED' AND due_at<=:now) OR (status='CLAIMED' AND lease_until<=:now))
+            ORDER BY due_at,id LIMIT :batch FOR UPDATE SKIP LOCKED
+        ), claimed AS (
+            UPDATE billing.billing_jobs j SET status='CLAIMED',attempt_count=j.attempt_count+1,
+                claim_token=gen_random_uuid(),lease_until=:until
+            FROM candidates c WHERE j.id=c.id RETURNING j.id
+        ) SELECT id FROM claimed
+        """;
+    private static final String CURRENT="tenantId = :tenant and id = :id and status = :claimed and claimToken = :token and leaseUntil > :now";
+
+    @Override public Uni<UUID> enqueue(UUID tenant,UUID document,JobKind kind,String key,Instant due) {
+        if(key==null || key.isBlank() || key.length()>150) return Uni.createFrom().failure(new IllegalArgumentException("Invalid job business key."));
+        return Panache.getSession().chain(session -> {
+            if(session.currentTransaction()==null) return Uni.createFrom().failure(new IllegalStateException("Caller transaction required for enqueue."));
+            return session.createNativeQuery(ENQUEUE,UUID.class).setParameter("id",UUID.randomUUID())
+                .setParameter("tenant",tenant).setParameter("document",document)
+                .setParameter("kind",kind.name()).setParameter("key",key).setParameter("due",due)
+                .getSingleResultOrNull().map(id -> {
+                    if(id==null) throw new UseCaseFailure(UseCaseFailure.Kind.CONFLICT,"JOB_REFERENCE_CONFLICT",
+                        "The scoped job reference is not available.");
+                    return id;
+                });
+        });
+    }
+
+    @Override public Uni<List<BillingJob>> claimDue(Set<JobKind> kinds,Instant now,Duration lease,int batch) {
+        if(batch<1 || batch>1000 || lease.isNegative() || lease.isZero())
+            return Uni.createFrom().failure(new IllegalArgumentException("Invalid job claim settings."));
+        if(kinds.isEmpty()) return Uni.createFrom().item(List.of());
+        return Panache.withTransaction(() -> Panache.getSession().chain(session ->
+            session.createNativeQuery(CLAIM,UUID.class)
+                .setParameter("issuance",kinds.contains(JobKind.ISSUANCE))
+                .setParameter("lookup",kinds.contains(JobKind.AUTHORIZATION_LOOKUP))
+                .setParameter("batch",batch).setParameter("now",now).setParameter("until",now.plus(lease))
+                .getResultList().chain(ids -> ids.isEmpty()?Uni.createFrom().item(List.of()):
+                    find("id in ?1 order by dueAt,id",ids).list().map(rows -> rows.stream().map(JobEntity::toDomain).toList()))));
+    }
+
+    @Override public Uni<Optional<BillingJob>> findJob(UUID tenant,UUID id) {
+        return Panache.withSession(() -> find("tenantId = ?1 and id = ?2",tenant,id).firstResult()
+            .map(row -> Optional.ofNullable(row).map(JobEntity::toDomain)));
+    }
+
+    @Override public Uni<Boolean> isCurrentClaim(BillingJob job,Instant now) {
+        return Panache.withSession(() -> count(CURRENT,currentParameters(job,now)).map(n -> n==1));
+    }
+
+    @Override public Uni<Boolean> complete(BillingJob claim,Instant now) {
+        return change(claim,now,JobStatus.COMPLETED,claim.dueAt(),claim.failureCount(),claim.lastFailure());
+    }
+
+    @Override public Uni<Boolean> defer(BillingJob claim,Instant now,Instant nextDue) {
+        if(nextDue.isBefore(now)) return Uni.createFrom().failure(new IllegalArgumentException("Deferred due time precedes current time."));
+        return change(claim,now,JobStatus.QUEUED,nextDue,claim.failureCount(),claim.lastFailure());
+    }
+
+    @Override public Uni<Boolean> fail(BillingJob claim,Instant now,FailureCategory category,boolean retryable,RetryPolicy retry) {
+        int failures=claim.failureCount()+1;
+        JobStatus status=!retryable?JobStatus.FAILED:failures>=retry.maxFailures()?JobStatus.EXHAUSTED:JobStatus.QUEUED;
+        Instant due=status==JobStatus.QUEUED?now.plus(retry.backoff(failures)):claim.dueAt();
+        return change(claim,now,status,due,failures,Objects.requireNonNull(category));
+    }
+
+    private Uni<Boolean> change(BillingJob job,Instant now,JobStatus status,Instant due,int failures,FailureCategory category) {
+        if(job.claimToken()==null) return Uni.createFrom().item(false);
+        var params=currentParameters(job,now);
+        params.put("status",status);params.put("due",due);params.put("failures",failures);params.put("category",category);
+        return Panache.withTransaction(() -> update("""
+            status = :status, dueAt = :due, failureCount = :failures, lastFailure = :category,
+            claimToken = null, leaseUntil = null where
+            """+CURRENT,params).map(rows -> rows==1));
+    }
+
+    private static Map<String,Object> currentParameters(BillingJob job,Instant now) {
+        var parameters=new HashMap<String,Object>();
+        parameters.put("tenant",job.tenantId());parameters.put("id",job.id());parameters.put("claimed",JobStatus.CLAIMED);
+        parameters.put("token",job.claimToken());parameters.put("now",now);
+        return parameters;
+    }
+}
