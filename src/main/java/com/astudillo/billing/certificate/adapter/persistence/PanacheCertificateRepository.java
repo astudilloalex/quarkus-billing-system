@@ -52,4 +52,9 @@ public class PanacheCertificateRepository implements PanacheRepositoryBase<Certi
         return Panache.withSession(() -> find("tenantId = ?1 and issuerId = ?2 and active = true",tenant,issuer)
             .firstResult().map(e -> Optional.ofNullable(e).map(CertificateEntity::protectedValue)));
     }
+    @Override
+    public Uni<Optional<ProtectedCertificate>> activeVersion(UUID tenant,UUID issuer,UUID certificate) {
+        return Panache.withSession(() -> find("tenantId = ?1 and issuerId = ?2 and id = ?3 and active = true",tenant,issuer,certificate)
+            .firstResult().map(e -> Optional.ofNullable(e).map(CertificateEntity::protectedValue)));
+    }
 }
