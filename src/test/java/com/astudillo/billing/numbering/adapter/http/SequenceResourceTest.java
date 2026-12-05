@@ -85,6 +85,44 @@ class SequenceResourceTest {
     }
 
     @Test
+    void parallelInitializationWithBothUniqueConstraintsUsesOneMonotonicRow() throws Throwable {
+        // Every series starts absent. The physical and logical unique indexes
+        // both arbitrate concurrent speculative inserts of the same series.
+        final int workers=12;
+        try(var executor=Executors.newFixedThreadPool(workers)){
+            for(var type:List.of(DocumentType.INVOICE,DocumentType.CREDIT_NOTE,DocumentType.DEBIT_NOTE)){
+                for(var environment:SriEnvironment.values()){
+                    var ready=new CountDownLatch(workers);var start=new CountDownLatch(1);
+                    var futures=new ArrayList<Future<Integer>>();
+                    for(int i=0;i<workers;i++)futures.add(executor.submit(()->{
+                        ready.countDown();start.await();return allocateTask(a,type,environment);
+                    }));
+                    assertTrue(ready.await(10,TimeUnit.SECONDS));start.countDown();
+                    var values=new TreeSet<Integer>();
+                    for(var future:futures)assertTrue(values.add(future.get(30,TimeUnit.SECONDS)),"Duplicate sequence.");
+                    assertEquals(java.util.stream.IntStream.rangeClosed(1,workers).boxed().toList(),List.copyOf(values));
+                    assertLast(a,type,environment,workers);
+                }
+            }
+        }
+    }
+
+    @Test
+    void concurrentInitialCutoverAndAllocationHaveOneForwardOnlyOrder() throws Throwable {
+        try(var executor=Executors.newFixedThreadPool(2)){
+            var start=new CountDownLatch(1);
+            var allocate=executor.submit(()->{start.await();return allocateTask(a,DocumentType.INVOICE,SriEnvironment.TEST);});
+            var initialize=executor.submit(()->{start.await();return cutover(a,DocumentType.INVOICE,SriEnvironment.TEST,
+                    "{\"lastUsed\":125}").statusCode(200).extract().jsonPath().getInt("lastUsed");});
+            start.countDown();
+            int assigned=allocate.get(30,TimeUnit.SECONDS);
+            assertEquals(125,initialize.get(30,TimeUnit.SECONDS));
+            assertTrue(assigned==1||assigned==126);
+            assertLast(a,DocumentType.INVOICE,SriEnvironment.TEST,assigned==1?125:126);
+        }
+    }
+
+    @Test
     void cutoverRangeAndForeignAccess() throws Throwable {
         cutover(a,DocumentType.INVOICE,SriEnvironment.TEST,"{\"lastUsed\":125}").statusCode(200).body("lastUsed",equalTo(125));
         cutover(a,DocumentType.INVOICE,SriEnvironment.TEST,"{\"lastUsed\":125}").statusCode(200);
