@@ -360,3 +360,49 @@ path. Document workflows produce/validate the correct payload at each stage.
 Run `./gradlew test --tests '*DocumentRepositoryTest' --console=plain` with
 the local PostgreSQL setup above for bytes, digest, metadata, concurrent
 idempotence, cross-tenant isolation, conflict and transaction rollback proof.
+
+## Durable jobs
+
+V9 introduces a PostgreSQL queue instead of reference BullMQ/Redis
+(`src/common/queues/queue.module.ts` and `sri-emision.processor.ts` at the
+pinned commit). Jobs contain only scoped document references and bounded
+categories, never fiscal XML or credentials. Enqueue must join the acceptance
+transaction. An outstanding tenant/kind/business key coalesces, while a
+terminal job does not prohibit a later lookup for the same key.
+
+A scheduler tick claims only kinds with registered handlers, at most one
+configured batch, using PostgreSQL `FOR UPDATE SKIP LOCKED`. The lease commits
+before the reactive handler runs; the scheduler skips overlapping ticks
+within a replica, and row locking separates replicas. Starting work requires
+the tenant, job ID, token and an unexpired lease. Completion, deferral and
+failure are token-fenced updates; expiry alone does not discard an already
+finished result. If finalization wins before a reclaim, the job is settled.
+If reclaim wins, its new token prevents the previous worker's update. The
+scheduler reports both skipped claims and lost finalizations explicitly.
+Expired claims can be reclaimed with a new token. Claim count includes
+recovery and polls; technical failure count alone consumes retry budget.
+Deferred polls do not count as failures. Technical failure retries use
+exponential backoff capped at the configured maximum; exhaustion is distinct
+from explicit non-retryable failure and completion.
+
+| Variable | Default |
+| --- | --- |
+| BILLING_JOB_TICK_INTERVAL | 1s |
+| BILLING_JOB_BATCH_SIZE | 10 |
+| BILLING_JOB_LEASE_DURATION | PT60S |
+| BILLING_JOB_MAX_FAILURES | 5 |
+| BILLING_JOB_INITIAL_BACKOFF | PT5S |
+| BILLING_JOB_MAX_BACKOFF | PT5M |
+
+S17/S18 register issuance and lookup handlers. When connected, the issuance
+claim must transition eligible documents in the same short transaction and use
+a claim-token check before authorizing transmission. A handler may not promise
+exactly-once external effects merely from a lease; the durable reception
+marker and review/reconciliation decisions are workflow responsibilities.
+
+Run `./gradlew test --tests '*DocumentRepositoryTest' --console=plain` for
+actual concurrent claims, deterministic expiry/recovery and stale tokens,
+retry and exhaustion, enqueue rollback/coalescence, a fake worker that
+verifies the committed lease from an independent database session, a
+61-second successful execution on a 60-second lease, and a competing worker
+that reclaims and finalizes before the old worker returns.
