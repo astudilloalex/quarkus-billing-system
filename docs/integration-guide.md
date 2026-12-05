@@ -205,3 +205,21 @@ dated tax catalog coverage, configured issuer/credential/number cutover,
 and the selected environment/endpoints. Any live SRI submission is a
 separate operator action. The [parity matrix](migration-coverage.md) states
 intentional scope decisions, including optional #32, #33 and #34.
+
+
+### Recorded packaged check
+
+The clean-checkout OCI runtime from #30 (code
+`027b26fff1016dda709feec489ebc54897520d76`) was started with the local
+rootless Docker alternative, because Podman user namespaces are unavailable
+on this executor. Running the guide's actual `--gate-only` command
+against business port 8180, management 9180 and fixture 8182 succeeded.
+The generated OpenAPI contained the documented core paths. Issuer,
+establishment, point and generated certificate registration each returned
+201, preview returned 503 FISCAL_CONTRACT_UNAVAILABLE, issuance returned
+202 and settled to REVIEW_REQUIRED with the safe preparation diagnostic.
+All three download requests were 404. Equivalent replay was 202 with the
+same ID/key, foreign active tenant read was 404, admin audit was 200.
+Fixture counters remained exactly zero before/after. Two app/DB restarts
+also preserved the record (see [deployment evidence](local-deployment.md)).
+No successful packaged authorization or official XSD validation is claimed.
