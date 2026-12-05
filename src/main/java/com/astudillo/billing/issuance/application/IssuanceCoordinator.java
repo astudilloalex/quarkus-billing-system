@@ -102,7 +102,8 @@ public class IssuanceCoordinator {
         return tx.inTransaction(()->lockCurrent(job).chain(found->{
             if(found.isEmpty())return Uni.createFrom().item(false);
             Work work=found.get();
-            if(work.document().state().terminal())return Uni.createFrom().item(true);
+            if(work.document().state().terminal()||work.document().state()==DocumentState.REVIEW_REQUIRED)
+                return Uni.createFrom().item(true);
             if(!work.metadata().receptionMayHaveStarted())return Uni.createFrom().item(false);
             Uni<Boolean> recorded=work.metadata().phase()==Phase.MARKED?
                     issuance.recordOutcome(job.tenantId(),job.documentId(),work.metadata().receptionToken(),Phase.UNCERTAIN,
@@ -131,6 +132,8 @@ public class IssuanceCoordinator {
             return issuance.recordOutcome(sender.tenantId(),sender.documentId(),sender.claimToken(),phase,
                     decision.reason(),decision.messages(),now()).chain(recorded->{
                 if(!recorded)return Uni.createFrom().item(false);
+                if(document.state()==DocumentState.REVIEW_REQUIRED&&decision.kind()!=ReceptionDecision.Kind.DEFINITIVE_RETURN)
+                    return Uni.createFrom().item(true); // review requires an explicit later lookup, not a renewed automatic budget
                 return switch(decision.kind()){
                     case RECEIVED->transition(document,TransitionCommand.Signal.RECEIPT_CONFIRMED,decision.messages(),"sri-reception")
                             .chain(()->enqueueLookup(document)).replaceWith(true);

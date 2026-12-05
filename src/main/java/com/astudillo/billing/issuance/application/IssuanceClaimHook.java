@@ -8,6 +8,7 @@ import io.smallrye.mutiny.Uni;
 import jakarta.enterprise.context.ApplicationScoped;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
 @ApplicationScoped
 public class IssuanceClaimHook implements JobClaimHook {
@@ -20,9 +21,11 @@ public class IssuanceClaimHook implements JobClaimHook {
         // which establishes the order used by local cancellation.
         return issuance.findMetadata(job.tenantId(),job.documentId()).chain(metadata->{
             if(metadata.isEmpty())return Uni.createFrom().voidItem(); // old non-issuance fixtures
-            return documents.lockDocument(job.tenantId(),job.documentId()).chain(found->{
-                var document=found.orElseThrow(()->new IllegalStateException("Issuance document missing."));
-                if(document.state()!=DocumentState.QUEUED)return Uni.createFrom().voidItem();
+            // A recovered issuance is no longer QUEUED. Avoid acquiring its
+            // document lock from a mixed claim batch that also owns lookup rows.
+            return documents.lockDocumentInStates(job.tenantId(),job.documentId(),Set.of(DocumentState.QUEUED)).chain(found->{
+                if(found.isEmpty())return Uni.createFrom().voidItem();
+                var document=found.get();
                 var command=new TransitionCommand(TransitionCommand.Signal.CLAIM,null,null,List.of(),
                         "billing-worker","issuance-job-claim",now);
                 return documents.transition(job.tenantId(),job.documentId(),document.version(),document.state(),command)

@@ -16,6 +16,9 @@ import com.astudillo.billing.location.application.LocationRepository;
 import com.astudillo.billing.location.domain.*;
 import com.astudillo.billing.numbering.application.*;
 import com.astudillo.billing.numbering.domain.FiscalSeries;
+import com.astudillo.billing.reconciliation.application.*;
+import com.astudillo.billing.reconciliation.domain.*;
+import com.astudillo.billing.reconciliation.domain.LookupProgress.Outcome;
 import com.astudillo.billing.shared.application.*;
 import com.astudillo.billing.shared.domain.*;
 import com.astudillo.billing.sri.adapter.soap.SriSoapGateway;
@@ -42,6 +45,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
+import java.util.function.Function;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
@@ -70,6 +74,7 @@ class IssuanceWorkflowTest {
     @Inject IssuanceRepository issuance;
     @Inject JobRepository jobs;
     @Inject ArtifactRepository artifacts;
+    @Inject LookupProgressRepository lookupProgress;
     @Inject TransactionRunner tx;
     @Inject IssuanceService service;
     @Inject Vertx vertx;
@@ -83,6 +88,10 @@ class IssuanceWorkflowTest {
     LoopbackSri sri;
     IssuanceWorker worker;
     JobRunner runner;
+    final AtomicReference<SriGateway.AuthorizationOutcome> lastLookupResponse=new AtomicReference<>();
+    final AtomicReference<BillingJob> lastLookupClaim=new AtomicReference<>();
+    static final OffsetDateTime AUTHORIZATION_TIME=OffsetDateTime.parse("2025-02-07T14:30:00-05:00");
+    static final LookupPolicy DEFAULT_LOOKUP=new LookupPolicy(6,Duration.ofHours(1),Duration.ofSeconds(2),Duration.ofSeconds(10));
 
     @BeforeAll static void makeCredential()throws Exception {
         archive=directory.resolve("fixture.p12");
@@ -184,6 +193,7 @@ class IssuanceWorkflowTest {
             @Override public Uni<Optional<BillingJob>> findJob(UUID t,UUID id){throw new UnsupportedOperationException();}
             @Override public Uni<Boolean> isCurrentClaim(BillingJob j,Instant n){throw new UnsupportedOperationException();}
             @Override public Uni<Boolean> lockCurrentClaim(BillingJob j,Instant n){throw new UnsupportedOperationException();}
+            @Override public Uni<Boolean> lockOwnedClaim(BillingJob j){throw new UnsupportedOperationException();}
             @Override public Uni<Boolean> complete(BillingJob j,Instant n){throw new UnsupportedOperationException();}
             @Override public Uni<Boolean> defer(BillingJob j,Instant n,Instant d){throw new UnsupportedOperationException();}
             @Override public Uni<Boolean> fail(BillingJob j,Instant n,FailureCategory c,boolean r,RetryPolicy p){throw new UnsupportedOperationException();}
@@ -350,6 +360,9 @@ class IssuanceWorkflowTest {
         assertEquals(ReviewReason.INVALID_XML,metadata(failing).reviewReason());
         assertEquals(JobStatus.COMPLETED,issuanceJob(failing).status());
         assertEquals(0,sri.receptions.get());assertEquals(0,countJobs(failing.identity().id(),AUTHORIZATION_LOOKUP));
+        given().auth().oauth2(OidcTokens.token(tenant,"billing-writer","valid"))
+                .post("/api/v1/documents/"+failing.identity().id()+"/reconcile").then().statusCode(409);
+        assertEquals(0,countJobs(failing.identity().id(),AUTHORIZATION_LOOKUP));
     }
 
     @Test void httpContractAndBoundedWaitUseTheSameScopedStatusResource()throws Throwable {
@@ -384,6 +397,290 @@ class IssuanceWorkflowTest {
             waiting.get(10,TimeUnit.SECONDS).then().statusCode(200).body("id",equalTo(id),"status",equalTo("REJECTED"));
         }
         assertEquals(1,sri.receptions.get());assertEquals(1,countTenantDocuments());
+    }
+
+    @Test void reconciliationZeroThenAuthorizationStoresOneExactWrapperAndPreservesTerminalFacts()throws Throwable{
+        var accepted=receivedDocument();
+        sri.lookupResponse.set(key->authorizationReply(key));
+        runLookup(accepted,DEFAULT_LOOKUP,5);
+        var first=lastLookupClaim.get();
+        var pending=lastLookupResponse.get();
+        var cycle=cycle(first);
+        assertEquals(1,cycle.attemptCount());assertEquals(Outcome.PENDING,cycle.lastOutcome());
+        assertEquals(first.dueAt(),cycle.startedAt());assertEquals(clock.instant(),cycle.lastAttemptAt());
+        var deferred=lookupJob(first.id());
+        assertEquals(JobStatus.QUEUED,deferred.status());assertEquals(clock.instant().plusSeconds(2),deferred.dueAt());
+        assertEquals(0,deferred.failureCount());assertEquals(RECEIVED,document(accepted).state());
+        // A manual request while an automatic lookup is outstanding does not
+        // create a new job, bring its due time forward, or reset polling budget.
+        VertxContextSupport.subscribeAndAwait(()->lookupCoordinator(DEFAULT_LOOKUP).request(caller,accepted.identity().id()));
+        assertEquals(first.id(),outstandingLookup(accepted).id());assertEquals(cycle,cycle(first));
+        assertEquals(deferred.dueAt(),lookupJob(first.id()).dueAt());
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->artifacts.read(tenant,accepted.identity().id(),AUTHORIZED_XML)).isEmpty());
+        clock.advance(Duration.ofSeconds(1));runLookup(accepted,DEFAULT_LOOKUP,5);assertEquals(1,sri.lookups.get());
+        String record=authorizationRecord("AUTORIZADO",accepted,artifact(accepted,SIGNED_XML));
+        // Identical repeated finals, plus a valid pending record, are unambiguous.
+        sri.lookupResponse.set(key->authorizationReply(key,"<autorizacion><estado>EN PROCESO</estado></autorizacion>",record,record));
+        clock.advance(Duration.ofSeconds(1));runLookup(accepted,DEFAULT_LOOKUP,5);
+        var finalClaim=lastLookupClaim.get();var reply=(SriGateway.AuthorizationReply)lastLookupResponse.get();
+        var authorized=document(accepted);
+        assertEquals(AUTHORIZED,authorized.state());
+        assertEquals(accepted.identity().accessKey(),authorized.authorization().number());
+        assertEquals(AUTHORIZATION_TIME,authorized.authorization().date());
+        byte[] exact=reply.records().get(1).authorizationElement();
+        assertArrayEquals(exact,artifact(accepted,AUTHORIZED_XML));
+        assertEquals(Outcome.AUTHORIZED,cycle(finalClaim).lastOutcome());
+        assertEquals(JobStatus.COMPLETED,lookupJob(finalClaim.id()).status());
+        assertEquals(1,authorizedArtifactCount(accepted));
+        assertEquals(1,countTenantDocuments());assertEquals(1,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
+        assertEquals(1,VertxContextSupport.subscribeAndAwait(()->sequences.read(accepted.identity().series())));
+        assertEquals(1,preparation.signCalls.get());assertEquals(1,sri.receptions.get());assertEquals(2,sri.lookups.get());
+        assertEquals(List.of(accepted.identity().accessKey(),accepted.identity().accessKey()),sri.queriedKeys);
+        var reconcile=lookupCoordinator(DEFAULT_LOOKUP);
+        assertInstanceOf(JobHandler.Completed.class,VertxContextSupport.subscribeAndAwait(
+                ()->reconcile.apply(finalClaim,reply)));
+        assertInstanceOf(JobHandler.Completed.class,VertxContextSupport.subscribeAndAwait(
+                ()->reconcile.apply(first,pending)));
+        assertEquals(authorized,document(accepted));assertArrayEquals(exact,artifact(accepted,AUTHORIZED_XML));
+        assertEquals(1,authorizedArtifactCount(accepted));assertEquals(Outcome.AUTHORIZED,cycle(finalClaim).lastOutcome());
+        var history=VertxContextSupport.subscribeAndAwait(()->documents.history(tenant,accepted.identity().id()));
+        assertEquals(1,history.stream().filter(event->event.current()==AUTHORIZED).count());
+        assertEquals("billing-worker",history.getLast().actor());
+    }
+
+    @Test void reconciliationRejectsOnlyMatchingFinalEvidenceAndReviewsConflicts()throws Throwable{
+        var rejected=receivedDocument();
+        String rejection=authorizationRecord("NO AUTORIZADO",rejected,artifact(rejected,SIGNED_XML));
+        sri.lookupResponse.set(key->authorizationReply(key,rejection));
+        runLookup(rejected,DEFAULT_LOOKUP,5);
+        assertEquals(REJECTED,document(rejected).state());
+        assertEquals("60",document(rejected).sriMessages().getFirst().code());
+        assertEquals("AUTHORIZATION",document(rejected).sriMessages().getFirst().origin());
+        assertEquals(Outcome.REJECTED,cycle(lastLookupClaim.get()).lastOutcome());
+        assertEquals(0,authorizedArtifactCount(rejected));
+
+        var conflict=receivedDocument();byte[] conflictReceipt=artifact(conflict,SIGNED_XML);
+        String a=authorizationRecord("AUTORIZADO",conflict,conflictReceipt),b=authorizationRecord("NO AUTORIZADO",conflict,conflictReceipt);
+        sri.lookupResponse.set(key->authorizationReply(key,a,b));
+        runLookup(conflict,DEFAULT_LOOKUP,5);
+        assertEquals(REVIEW_REQUIRED,document(conflict).state());
+        assertEquals(Outcome.CONFLICTING_FINALS,cycle(lastLookupClaim.get()).lastOutcome());assertEquals(0,authorizedArtifactCount(conflict));
+
+        var mismatch=receivedDocument();
+        byte[] wrongEnvironment=new String(artifact(mismatch,SIGNED_XML),StandardCharsets.UTF_8)
+                .replace("<ambiente>1</ambiente>","<ambiente>2</ambiente>").getBytes(StandardCharsets.UTF_8);
+        String wrong=authorizationRecord("AUTORIZADO",mismatch,wrongEnvironment);
+        sri.lookupResponse.set(key->authorizationReply(key,wrong));
+        runLookup(mismatch,DEFAULT_LOOKUP,5);
+        assertEquals(REVIEW_REQUIRED,document(mismatch).state());
+        assertEquals(Outcome.IDENTITY_MISMATCH,cycle(lastLookupClaim.get()).lastOutcome());
+        assertEquals(0,authorizedArtifactCount(mismatch));assertEquals(3,sri.receptions.get());assertEquals(3,sri.lookups.get());
+    }
+
+    @Test void pendingBudgetExhaustsAndConcurrentManualRequestsResumeOneScopedLookup()throws Throwable{
+        var accepted=receivedDocument();
+        var policy=new LookupPolicy(2,Duration.ofHours(1),Duration.ofSeconds(2),Duration.ofSeconds(5));
+        sri.lookupResponse.set(key->authorizationReply(key,"<autorizacion><estado>EN PROCESO</estado></autorizacion>"));
+        runLookup(accepted,policy,5);
+        var priorId=lastLookupClaim.get().id();clock.advance(Duration.ofSeconds(2));
+        runLookup(accepted,policy,5);
+        var exhausted=cycle(lastLookupClaim.get());
+        assertEquals(priorId,exhausted.jobId());assertEquals(2,exhausted.attemptCount());assertEquals(Outcome.ATTEMPT_LIMIT,exhausted.lastOutcome());
+        assertEquals(REVIEW_REQUIRED,document(accepted).state());assertEquals(JobStatus.COMPLETED,lookupJob(priorId).status());
+        assertEquals(2,sri.lookups.get());assertEquals(0,authorizedArtifactCount(accepted));
+
+        String location="/api/v1/documents/"+accepted.identity().id(),url=location+"/reconcile";
+        String writer=OidcTokens.token(tenant,"billing-writer","valid");
+        String admin=OidcTokens.token(tenant,"billing-admin","valid");
+        given().auth().oauth2(OidcTokens.token(other,"billing-writer","valid")).post(url).then().statusCode(404);
+        given().auth().oauth2(OidcTokens.token(tenant,"billing-reader","valid")).post(url).then().statusCode(403);
+        given().auth().oauth2(writer).post("/api/v1/documents/"+UUID.randomUUID()+"/reconcile").then().statusCode(404);
+        assertEquals(1,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
+        try(var executor=Executors.newFixedThreadPool(2)){
+            var start=new CountDownLatch(1);
+            var first=executor.submit(()->{start.await();return given().auth().oauth2(writer).post(url);});
+            var second=executor.submit(()->{start.await();return given().auth().oauth2(admin).post(url);});
+            start.countDown();
+            first.get(15,TimeUnit.SECONDS).then().statusCode(202).header("Location",endsWith(location));
+            second.get(15,TimeUnit.SECONDS).then().statusCode(202).header("Location",endsWith(location));
+        }
+        assertEquals(2,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
+        var queued=outstandingLookup(accepted);
+        assertNotEquals(priorId,queued.id());assertEquals(0,queued.attemptCount());
+        assertEquals(Outcome.QUEUED,cycle(queued).lastOutcome());
+        assertEquals("local-fixture-user",cycle(queued).requestedBy());
+        String authorized=authorizationRecord("AUTORIZADO",accepted,artifact(accepted,SIGNED_XML));
+        sri.lookupResponse.set(key->authorizationReply(key,authorized));
+        runLookup(accepted,policy,5);
+        assertEquals(AUTHORIZED,document(accepted).state());assertEquals(1,authorizedArtifactCount(accepted));
+        assertEquals(1,cycle(lastLookupClaim.get()).attemptCount());assertEquals(Outcome.AUTHORIZED,cycle(lastLookupClaim.get()).lastOutcome());
+        assertEquals("local-fixture-user",VertxContextSupport.subscribeAndAwait(
+                ()->documents.history(tenant,accepted.identity().id())).getLast().actor());
+        given().auth().oauth2(writer).post(url).then().statusCode(409);
+        assertEquals(2,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
+        assertEquals(1,sri.receptions.get());assertEquals(3,sri.lookups.get());assertEquals(1,preparation.signCalls.get());
+    }
+
+    @Test void lookupElapsedTimeAndTechnicalFailureBudgetsAreDurable()throws Throwable{
+        var elapsed=receivedDocument();
+        var shortPolicy=new LookupPolicy(10,Duration.ofSeconds(3),Duration.ofSeconds(2),Duration.ofSeconds(5));
+        sri.lookupResponse.set(key->authorizationReply(key));
+        runLookup(elapsed,shortPolicy,5);
+        clock.advance(Duration.ofSeconds(3));runLookup(elapsed,shortPolicy,5);
+        assertEquals(REVIEW_REQUIRED,document(elapsed).state());assertEquals(Outcome.ELAPSED_LIMIT,cycle(lastLookupClaim.get()).lastOutcome());
+        assertEquals(2,cycle(lastLookupClaim.get()).attemptCount());assertEquals(1,sri.lookups.get(),"No SOAP call after deadline.");
+
+        var technical=receivedDocument();
+        sri.lookupResponse.set(key->null); // the server consumes the lookup request, then closes the connection
+        runLookup(technical,DEFAULT_LOOKUP,2);
+        var claimed=lastLookupClaim.get();
+        var queued=lookupJob(claimed.id());
+        assertEquals(1,queued.failureCount());assertEquals(FailureCategory.TRANSPORT,queued.lastFailure());assertEquals(JobStatus.QUEUED,queued.status());
+        assertEquals(clock.instant().plusSeconds(5),queued.dueAt());assertEquals(Outcome.TRANSPORT_FAILURE,cycle(claimed).lastOutcome());
+        assertEquals(RECEIVED,document(technical).state());
+        clock.advance(Duration.ofSeconds(5));runLookup(technical,DEFAULT_LOOKUP,2);
+        var terminal=lookupJob(claimed.id());
+        assertEquals(2,terminal.failureCount());assertEquals(JobStatus.EXHAUSTED,terminal.status());
+        assertEquals(REVIEW_REQUIRED,document(technical).state());assertEquals(Outcome.TECHNICAL_EXHAUSTED,cycle(lastLookupClaim.get()).lastOutcome());
+        assertEquals(2,cycle(lastLookupClaim.get()).attemptCount());assertEquals(0,authorizedArtifactCount(technical));
+        assertEquals(2,sri.receptions.get());assertEquals(3,sri.lookups.get());
+    }
+
+    @Test void reclaimedLookupTokenIsFencedButSlowCurrentAuthorizationCanCommit()throws Throwable{
+        var accepted=receivedDocument();var reconcile=lookupCoordinator(DEFAULT_LOOKUP);
+        var first=claimLookup(accepted);
+        sri.lookupResponse.set(key->authorizationReply(key));
+        var pending=VertxContextSupport.subscribeAndAwait(()->sri.gateway.authorize(SriEnvironment.TEST,accepted.identity().accessKey()));
+        clock.advance(Duration.ofSeconds(61));
+        var current=claimLookup(accepted);
+        assertEquals(first.id(),current.id());assertNotEquals(first.claimToken(),current.claimToken());
+        assertInstanceOf(JobHandler.LostOwnership.class,VertxContextSupport.subscribeAndAwait(()->reconcile.apply(first,pending)));
+        assertEquals(RECEIVED,document(accepted).state());assertEquals(2,cycle(current).attemptCount());
+        String record=authorizationRecord("AUTORIZADO",accepted,artifact(accepted,SIGNED_XML));
+        sri.lookupResponse.set(key->authorizationReply(key,record));
+        var success=VertxContextSupport.subscribeAndAwait(()->sri.gateway.authorize(SriEnvironment.TEST,accepted.identity().accessKey()));
+        clock.advance(Duration.ofSeconds(61)); // no replacement of the current token
+        assertInstanceOf(JobHandler.Completed.class,VertxContextSupport.subscribeAndAwait(()->reconcile.apply(current,success)));
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.complete(current,clock.instant())));
+        assertEquals(AUTHORIZED,document(accepted).state());assertEquals(1,authorizedArtifactCount(accepted));
+        assertInstanceOf(JobHandler.Completed.class,VertxContextSupport.subscribeAndAwait(()->reconcile.apply(first,pending)));
+        assertEquals(Outcome.AUTHORIZED,cycle(current).lastOutcome());assertEquals(1,sri.receptions.get());assertEquals(2,sri.lookups.get());
+    }
+
+    @Test void uncertainSubmissionReviewDoesNotRestartAutomaticBudgetOnIssuanceRecovery()throws Throwable{
+        var accepted=acceptNew();var original=claim(accepted);var signed=prepareAndStore(accepted,original);
+        var permit=VertxContextSupport.subscribeAndAwait(()->coordinator.authorizeSend(original));
+        assertEquals(IssuanceCoordinator.PermitKind.SEND,permit.kind());assertArrayEquals(signed,permit.signedBytes());
+        sri.mode.set(LoopbackSri.Mode.CLOSE_AFTER_REQUEST);
+        var response=VertxContextSupport.subscribeAndAwait(()->sri.gateway.receive(SriEnvironment.TEST,accepted.identity().accessKey(),signed));
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->coordinator.applyReception(original,response)));
+        // Simulated process death before finalizing the original issuance claim.
+        assertEquals(PROCESSING,document(accepted).state());
+        sri.lookupResponse.set(key->authorizationReply(key));
+        runLookup(accepted,new LookupPolicy(1,Duration.ofHours(1),Duration.ofSeconds(2),Duration.ofSeconds(2)),5);
+        assertEquals(REVIEW_REQUIRED,document(accepted).state());
+        clock.advance(Duration.ofSeconds(61));run();
+        assertEquals(1,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));assertEquals(1,sri.receptions.get());
+        assertEquals(JobStatus.COMPLETED,issuanceJob(accepted).status());assertEquals(1,sri.lookups.get());
+    }
+
+    @Test void authorizationArtifactAndStateRollBackTogetherAndConflictingBytesAreNeverOverwritten()throws Throwable{
+        var accepted=receivedDocument();var claim=claimLookup(accepted);
+        String record=authorizationRecord("AUTORIZADO",accepted,artifact(accepted,SIGNED_XML));
+        sri.lookupResponse.set(key->authorizationReply(key,record));
+        var response=VertxContextSupport.subscribeAndAwait(()->sri.gateway.authorize(SriEnvironment.TEST,accepted.identity().accessKey()));
+        DocumentRepository failAfterTransition=new DocumentRepository(){
+            @Override public Uni<FiscalDocument> insert(FiscalDocument doc,String actor,String source){return documents.insert(doc,actor,source);}
+            @Override public Uni<Optional<FiscalDocument>> findDocument(UUID t,UUID id){return documents.findDocument(t,id);}
+            @Override public Uni<Optional<FiscalDocument>> lockDocument(UUID t,UUID id){return documents.lockDocument(t,id);}
+            @Override public Uni<Optional<FiscalDocument>> lockDocumentInStates(UUID t,UUID id,Set<DocumentState> states){return documents.lockDocumentInStates(t,id,states);}
+            @Override public Uni<TransitionResult> transition(UUID t,UUID id,long version,DocumentState state,TransitionCommand command){
+                return documents.transition(t,id,version,state,command).chain(result->Uni.createFrom().failure(new IllegalStateException("rollback fixture")));
+            }
+            @Override public Uni<List<DocumentTransition>> history(UUID t,UUID id){return documents.history(t,id);}
+        };
+        var failing=new AuthorizationLookupCoordinator(failAfterTransition,issuance,jobs,lookupProgress,artifacts,tx,clock,DEFAULT_LOOKUP);
+        assertThrows(IllegalStateException.class,()->VertxContextSupport.subscribeAndAwait(()->failing.apply(claim,response)));
+        assertEquals(RECEIVED,document(accepted).state());assertEquals(0,authorizedArtifactCount(accepted));
+        assertEquals(Outcome.QUEUED,cycle(claim).lastOutcome());
+        assertInstanceOf(JobHandler.Completed.class,VertxContextSupport.subscribeAndAwait(()->lookupCoordinator(DEFAULT_LOOKUP).apply(claim,response)));
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.complete(claim,clock.instant())));
+        assertEquals(AUTHORIZED,document(accepted).state());assertEquals(1,authorizedArtifactCount(accepted));
+
+        var inconsistent=receivedDocument();byte[] original="synthetic inconsistent artifact".getBytes(StandardCharsets.UTF_8);
+        VertxContextSupport.subscribeAndAwait(()->artifacts.storeOnce(tenant,inconsistent.identity().id(),AUTHORIZED_XML,original));
+        String different=authorizationRecord("AUTORIZADO",inconsistent,artifact(inconsistent,SIGNED_XML));
+        sri.lookupResponse.set(key->authorizationReply(key,different));
+        runLookup(inconsistent,DEFAULT_LOOKUP,5);
+        assertEquals(REVIEW_REQUIRED,document(inconsistent).state());assertEquals(Outcome.ARTIFACT_CONFLICT,cycle(lastLookupClaim.get()).lastOutcome());
+        assertArrayEquals(original,artifact(inconsistent,AUTHORIZED_XML));assertEquals(1,authorizedArtifactCount(inconsistent));
+        assertEquals(2,sri.receptions.get());assertEquals(2,sri.lookups.get());
+    }
+
+    private FiscalDocument receivedDocument()throws Throwable{
+        var accepted=acceptNew();run();assertEquals(RECEIVED,document(accepted).state());return accepted;
+    }
+    private AuthorizationLookupCoordinator lookupCoordinator(LookupPolicy policy){
+        return new AuthorizationLookupCoordinator(documents,issuance,jobs,lookupProgress,artifacts,tx,clock,policy);
+    }
+    private void runLookup(FiscalDocument accepted,LookupPolicy policy,int failureMax)throws Throwable{
+        var gateway=new SriGateway(){
+            @Override public Uni<ReceptionOutcome> receive(SriEnvironment environment,String key,byte[] xml){
+                return Uni.createFrom().failure(new AssertionError("Reconciliation must never receive."));
+            }
+            @Override public Uni<AuthorizationOutcome> authorize(SriEnvironment environment,String key){
+                assertEquals(SriEnvironment.TEST,environment);assertEquals(accepted.identity().accessKey(),key);
+                return sri.gateway.authorize(environment,key).invoke(lastLookupResponse::set);
+            }
+        };
+        var lookup=new AuthorizationLookupWorker(lookupCoordinator(policy),gateway);
+        // All rows are disposable fixtures. In this shared test database, drain
+        // unrelated due lookup jobs without SOAP to isolate each target fixture.
+        var scoped=new JobHandler(){
+            @Override public JobKind kind(){return AUTHORIZATION_LOOKUP;}
+            @Override public Uni<Result> handle(BillingJob claim){
+                if(!claim.tenantId().equals(tenant)||!claim.documentId().equals(accepted.identity().id()))
+                    return Uni.createFrom().item(new Completed());
+                lastLookupClaim.set(claim);return lookup.handle(claim);
+            }
+        };
+        var lookupRunner=new JobRunner(jobs,clock,1000,LEASE,failureMax,Duration.ofSeconds(5),Duration.ofMinutes(5));
+        VertxContextSupport.subscribeAndAwait(()->lookupRunner.runBatch(List.of(scoped)));
+    }
+    private BillingJob claimLookup(FiscalDocument doc)throws Throwable{
+        var claimed=VertxContextSupport.subscribeAndAwait(()->jobs.claimDue(Set.of(AUTHORIZATION_LOOKUP),clock.instant(),LEASE,1000));
+        BillingJob wanted=null;
+        for(var job:claimed){
+            if(tenant.equals(job.tenantId())&&doc.identity().id().equals(job.documentId())){assertNull(wanted);wanted=job;}
+            else assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.complete(job,clock.instant())));
+        }
+        return Objects.requireNonNull(wanted,"Target lookup must be due.");
+    }
+    private LookupProgress cycle(BillingJob job)throws Throwable{
+        return VertxContextSupport.subscribeAndAwait(()->lookupProgress.find(job.tenantId(),job.documentId(),job.id())).orElseThrow();
+    }
+    private BillingJob lookupJob(UUID id)throws Throwable{return VertxContextSupport.subscribeAndAwait(()->jobs.findJob(tenant,id)).orElseThrow();}
+    private BillingJob outstandingLookup(FiscalDocument doc)throws Throwable{
+        UUID id=VertxContextSupport.subscribeAndAwait(()->Panache.withSession(()->Panache.getSession().chain(session->
+                session.createNativeQuery("select id from billing.billing_jobs where tenant_id=:tenant and document_id=:doc and kind='AUTHORIZATION_LOOKUP' and status in ('QUEUED','CLAIMED')",UUID.class)
+                        .setParameter("tenant",tenant).setParameter("doc",doc.identity().id()).getSingleResult())));
+        return lookupJob(id);
+    }
+    private long authorizedArtifactCount(FiscalDocument doc)throws Throwable{
+        return VertxContextSupport.subscribeAndAwait(()->artifacts.listMetadata(tenant,doc.identity().id()))
+                .stream().filter(a->a.kind()==AUTHORIZED_XML).count();
+    }
+    private static String authorizationReply(String key,String... records){
+        return "<a:autorizacionComprobanteResponse xmlns:a=\"http://ec.gob.sri.ws.autorizacion\"><RespuestaAutorizacionComprobante>"+
+                "<claveAccesoConsultada>"+key+"</claveAccesoConsultada><numeroComprobantes>"+records.length+
+                "</numeroComprobantes><autorizaciones>"+String.join("",records)+"</autorizaciones></RespuestaAutorizacionComprobante></a:autorizacionComprobanteResponse>";
+    }
+    private static String authorizationRecord(String state,FiscalDocument doc,byte[] receipt){
+        String metadata=state.equals("AUTORIZADO")?"<numeroAutorizacion>"+doc.identity().accessKey()+"</numeroAutorizacion><fechaAutorizacion>"+
+                AUTHORIZATION_TIME.format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME)+"</fechaAutorizacion>":"";
+        String messages=state.equals("NO AUTORIZADO")?"<mensaje><identificador>60</identificador><mensaje>Rechazo sintético</mensaje><tipo>ERROR</tipo></mensaje>":"";
+        return "<autorizacion><estado>"+state+"</estado>"+metadata+"<ambiente>PRUEBAS</ambiente><comprobante><![CDATA["+
+                new String(receipt,StandardCharsets.UTF_8)+"]]></comprobante><mensajes>"+messages+"</mensajes></autorizacion>";
     }
 
     private String httpBody(String amount){return "{\"issuerId\":\""+issuer+"\",\"emissionPointId\":\""+point+
@@ -484,6 +781,8 @@ class IssuanceWorkflowTest {
         enum Mode { RECEIVED,RETURNED,KEY_REGISTERED,CLOSE_AFTER_REQUEST }
         final AtomicReference<Mode> mode=new AtomicReference<>(Mode.RECEIVED);
         final AtomicInteger receptions=new AtomicInteger(),lookups=new AtomicInteger();
+        final AtomicReference<Function<String,String>> lookupResponse=new AtomicReference<>(key->null);
+        final List<String> queriedKeys=Collections.synchronizedList(new ArrayList<>());
         final List<byte[]> received=Collections.synchronizedList(new ArrayList<>());
         final HttpServer server;
         final ExecutorService executor;
@@ -511,7 +810,12 @@ class IssuanceWorkflowTest {
                 } catch(Exception ignored){} finally {exchange.close();}
             });
             server.createContext("/lookup",exchange->{
-                lookups.incrementAndGet();exchange.close();
+                try {
+                    String key=xmlValue(exchange.getRequestBody().readAllBytes(),"claveAccesoComprobante");
+                    queriedKeys.add(key);lookups.incrementAndGet();
+                    String payload=lookupResponse.get().apply(key);
+                    if(payload!=null)reply(exchange,payload);
+                } catch(Exception ignored){} finally{exchange.close();}
             });
             server.start();
             var receive=URI.create("http://127.0.0.1:"+server.getAddress().getPort()+"/receive");
