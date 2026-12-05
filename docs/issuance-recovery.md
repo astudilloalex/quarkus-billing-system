@@ -119,9 +119,12 @@ In the lost-response crash case, the responder observes exactly one
 transmitted receipt even after recovery and further worker ticks; the
 existing signed bytes and access key are unchanged and one lookup is queued.
 
-The production `IssuancePreparation` bridge to #13's FiscalXml and #14's
-FiscalSigner must be added when those official fiscal-dependent stories
-are integrated. The draft worker fails closed with a local review reason
-if the production bridge is absent; no fake preparation is installed
-outside tests. Official signed-fiscal-schema validation and end-to-end
-production adapter wiring remain explicit merge gates.
+The production `XmlSigningPreparation` bridge now connects #13's FiscalXml
+and #14's FiscalSigner on this stacked draft. It validates any recovered
+unsigned artifact before signing, pins tenant/issuer/certificate-version
+scope, and requires FULL_SCHEMA for signed bytes before send permission.
+Missing official resources, invalid XML, provider configuration and
+credential failures become explicit local review reasons. No fake
+preparation is installed outside tests. The original fiscal ZIPs/current
+technical standard and official signed-fiscal-schema walkthrough remain
+explicit merge gates.

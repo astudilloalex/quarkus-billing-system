@@ -86,11 +86,13 @@ public class IssuanceService {
                     if(!reservation.created())return replay(tenant,reservation.key(),fingerprint);
                     // Preflight ran outside the transaction. If another request
                     // won, the replay above ignores all changed configuration.
-                    if(preflight.failure()!=null)return Uni.createFrom().failure(preflight.failure());
                     return locations.lockForIssuance(tenant,issuer,command.emissionPointId()).chain(found->{
                         var site=found.orElseThrow(IssuanceService::notFound);
                         if(!site.eligible())return Uni.createFrom().failure(new UseCaseFailure(
                                 UseCaseFailure.Kind.CONFLICT,"INACTIVE_LOCATION","The issuing hierarchy is inactive."));
+                        // Resolve the scoped point before exposing a configuration
+                        // conflict, so a missing/foreign point is always 404.
+                        if(preflight.failure()!=null)return Uni.createFrom().failure(preflight.failure());
                         // Issuer lock serializes certificate rotation and
                         // configuration changes. Recheck the exact active
                         // preflight version before allocating the sequence.

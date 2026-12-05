@@ -167,8 +167,15 @@ class IssuanceWorkflowTest {
                 ()->accept(command("12.5"),"inactive-"+UUID.randomUUID(),validate)).code());
         assertTrue(VertxContextSupport.subscribeAndAwait(()->certificates.deactivate(tenant,issuer,certificate)));
         assertEquals(first.identity().id(),accept(command("12.5"),key,mustNotValidate).identity().id());
+        VertxContextSupport.subscribeAndAwait(()->locations.updatePoint(tenant,site.establishment().id(),point,
+                p->new EmissionPoint(p.id(),p.tenantId(),p.establishmentId(),p.code(),p.description(),
+                        RecordStatus.ACTIVE,p.createdAt(),Instant.now())));
         assertEquals("SIGNER_UNAVAILABLE",assertThrows(UseCaseFailure.class,
                 ()->accept(command("12.5"),"new-"+UUID.randomUUID(),validate)).code());
+        var missing=new IssuanceCommand(issuer,UUID.randomUUID(),DocumentType.INVOICE,LocalDate.of(2025,2,7),
+                Map.of("amount",new BigDecimal("12.5")));
+        assertEquals(UseCaseFailure.Kind.NOT_FOUND,assertThrows(UseCaseFailure.class,
+                ()->accept(missing,"missing-"+UUID.randomUUID(),validate)).kind());
         var foreign=new CallerContext(other,"other-writer",Set.of("billing-writer"));
         assertEquals(UseCaseFailure.Kind.NOT_FOUND,assertThrows(UseCaseFailure.class,()->VertxContextSupport.subscribeAndAwait(
                 ()->service.accept(foreign,command("12.5"),key,validate,Duration.ZERO))).kind());
