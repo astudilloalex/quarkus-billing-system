@@ -1,55 +1,99 @@
 # Quarkus Billing System
 
-A Java JVM application for electronic billing. The business API will use
+A Java JVM application for electronic billing. The business API uses
 `/api/v1`; Quarkus operational endpoints are under `/q`.
+
+## Start here
+
+This repository is the English Quarkus migration of the
+[pinned upstream revision](https://github.com/AngeloBarzolaVillamar/open-api-facturacion-sri/tree/b41a7c79ba3fb2f0977efd3065bc126e1d9651ac).
+See [migration parity](docs/migration-coverage.md),
+[architecture](docs/architecture.md), [deployment](docs/local-deployment.md),
+and the [operator runbook](docs/operations.md).
+
+**Release gate:** local fixtures and signed SOAP/PDF integration tests do not
+establish compliance with the current SRI fiscal XSDs. The original fiscal
+ZIPs and technical guide 2.34 are still required in
+[the pinned XML contract](docs/sri-xml-contracts.md). The packaged business
+adapter fails closed when those assets are unavailable. Never send fixture
+documents to a live SRI endpoint.
 
 ## Prerequisites
 
-- JDK 25 (including `java`, `javac`, and `keytool`).
-- A disposable PostgreSQL server with `btree_gist` available and its `psql` client (or an existing local
-  PostgreSQL instance).
-- Network access to the Gradle distribution and Maven/Gradle repositories for the
-  first build.
+- Java **25** (Temurin 25.0.5.1+2 used for the local evidence, including
+  java/javac/keytool), PostgreSQL **19.0** for the disposable database,
+  curl, OpenSSL and Python 3.
+- Rootless Podman 5.x for the local container recipe. A JVM-only setup
+  with psql is also supported. For the full downloadable PDF walkthrough,
+  use a local pdftotext reader; automated PDF assertions use PDFBox.
+- Network access to the Gradle distribution and Maven/Gradle repositories
+  for the first build, or an already populated local Gradle cache.
 
-The checked-in, checksummed Gradle wrapper pins Gradle **9.2.1**. The Quarkus
-Gradle plugin and platform BOM both pin **3.40.1.2**. No separately installed
-Gradle or identity provider is required.
+The committed checksummed Gradle wrapper pins **9.2.1**, and the Quarkus
+plugin and platform BOM both pin **3.40.1.2**. No separate Gradle, Redis
+broker, hosted renderer or hosted telemetry stack is needed.
 
-## Run locally
+## Local container quick start
 
-First prepare the [local database](#local-postgresql), [OIDC issuer](#authentication-and-tenant-provisioning) and [certificate encryption key](#issuer-signing-credentials), then from the repository root:
+Only use synthetic data. The recipe starts PostgreSQL with a persistent
+named volume, a disposable signed OIDC issuer and SOAP simulator, and the
+Java 25 fast-jar application. It generates disposable environment files
+with restrictive permissions; secrets never belong in git.
+
+```sh
+./scripts/local/containers.sh build
+./scripts/local/containers.sh up
+./scripts/local/containers.sh status
+TOKEN=$(./scripts/local/containers.sh token billing-admin)
+curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/issuers
+curl -fsS http://127.0.0.1:9000/q/health/live
+curl -fsS http://127.0.0.1:9000/q/health/ready
+curl -fsS http://127.0.0.1:8080/q/openapi
+```
+
+Business HTTP is **8080**. Health and metrics are **9000** on the separate
+management interface. The disposable fixture interface is **8181**; all
+published ports bind host loopback. The recipe selects the test profile
+explicitly and enables scheduled workers. Restart the app with
+`./scripts/local/containers.sh restart`. `down` removes containers, not
+the database volume. To intentionally destroy only the disposable stack,
+use `reset --confirm-disposable` (see the deployment guide).
+
+The repeatable [integration walkthrough](docs/integration-guide.md) provisions
+a synthetic issuer/location/certificate and runs the English request examples:
+
+```sh
+./scripts/local/walkthrough.sh --gate-only
+# After the original official contract pins and current annex are verified:
+./scripts/local/walkthrough.sh --full
+```
+
+The first command verifies the current fail-closed XML gate and no SOAP
+submission. It is not a successful authorization test. The second requires
+the real contract pins, and verifies five local authorizations and PDFs,
+idempotent replay, one explicit rejection and tenant isolation.
+
+## Build, test and run the JVM distribution
+
+With the disposable database, OIDC and encryption configuration below:
 
 ```sh
 java -version
 ./gradlew --version
-./gradlew quarkusDev
-```
-
-The default local URL is <http://localhost:8080>. In another terminal:
-
-```sh
-curl -fsS http://localhost:8080/q/health/live
-curl -fsS http://localhost:8080/q/openapi
-```
-
-Liveness returns HTTP 200 with `status: UP`. OpenAPI returns the service's
-OpenAPI document. Stop dev mode with Ctrl+C.
-
-## Build, test and run the JVM distribution
-
-```sh
 ./gradlew clean build
 java -jar build/quarkus-app/quarkus-run.jar
 ```
 
-The fast-jar entry point is `build/quarkus-app/quarkus-run.jar`. Keep the **entire**
-`build/quarkus-app/` distribution together (including its `app/`, `lib/` and
-`quarkus/` directories); the runner JAR alone is not a self-contained artifact.
-Use the same health and OpenAPI checks above against the packaged application.
+The fast-jar entry point is `build/quarkus-app/quarkus-run.jar`. Keep the
+**entire** distribution together (including app/, lib/ and quarkus/);
+the runner JAR alone is not a self-contained artifact. Dev mode is
+`./gradlew quarkusDev`. Use the same business and management checks above.
+Set `QUARKUS_HTTP_TEST_PORT` and `QUARKUS_MANAGEMENT_TEST_PORT` to unused
+ports if the default test listeners (8081/9001) are occupied.
 
-Run `./gradlew test` for the JVM tests.
-
-See [architecture and HTTP conventions](docs/architecture.md).
+See [architecture and HTTP conventions](docs/architecture.md), the Flyway
+migrations under `src/main/resources/db/migration`, and the individual
+[fiscal mapping contracts](docs/integration-guide.md#document-types).
 
 ## Local PostgreSQL
 
@@ -131,31 +175,35 @@ resolves the active tenant through the nonblocking registry; the signed
 claim, never the request, scopes repositories. Management endpoints under
 `/q` have separate security configuration.
 
-For disposable local development only, start the loopback fixture in another
-terminal (the source lives in the test tree, its RSA keys are generated anew
-and never committed):
+For disposable native-JVM development, start the standalone fixture in
+another terminal. Its signing keys are ephemeral and the source is not
+packaged in the business application:
 
 ```sh
-java src/test/java/com/astudillo/billing/tenant/adapter/oidc/LocalOidcServer.java 9000
+java scripts/local/FixtureServer.java --disposable-only
 ```
 
-Then set the local issuer/audience and obtain a short-lived synthetic token:
+Configure the application and obtain a short-lived synthetic token:
 
 ```sh
-export BILLING_OIDC_ISSUER=http://127.0.0.1:9000
-export BILLING_OIDC_AUDIENCE=billing-local
-TOKEN=$(curl -fsS 'http://127.0.0.1:9000/fixture/token?tenant=00000000-0000-4000-8000-000000000001&role=billing-reader' | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
-./gradlew quarkusDev
+export BILLING_OIDC_ISSUER=http://127.0.0.1:8181
+export BILLING_OIDC_AUDIENCE=billing-local-api
+export BILLING_SRI_RECEPTION_TEST_URL=http://127.0.0.1:8181/receive
+export BILLING_SRI_AUTHORIZATION_TEST_URL=http://127.0.0.1:8181/lookup
+export BILLING_SRI_RECEPTION_PRODUCTION_URL=http://127.0.0.1:8181/receive
+export BILLING_SRI_AUTHORIZATION_PRODUCTION_URL=http://127.0.0.1:8181/lookup
+export QUARKUS_PROFILE=test QUARKUS_SCHEDULER_ENABLED=true
+export BILLING_CERTIFICATE_KEY=$(openssl rand -base64 32)
+TOKEN=$(curl -fsS 'http://127.0.0.1:8181/fixture/token?tenant=00000000-0000-4000-8000-000000000001&role=billing-admin' | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+java -jar build/quarkus-app/quarkus-run.jar
 ```
 
-Run the JVM package locally with `java -Dquarkus.profile=local -jar
-build/quarkus-app/quarkus-run.jar`. The fixture is a disposable token issuer,
-not an identity provider for real tenants: it binds only to loopback, uses
-synthetic claims, and disappears when stopped. Production uses a trusted HTTPS
-issuer; the fixture is absent from the packaged application. The Gradle tests
-start their own loopback issuer with ephemeral signing keys and verify actual
-OIDC signature, issuer, audience, expiry and tenant/role behavior against the
-configured real PostgreSQL. No production credentials are needed.
+Keep the same encryption key across restarts of the same disposable DB.
+Both SRI environment URLs point to the simulator, which rejects non-TEST
+receipts; there is no live submission. The fixture is not an identity
+provider for real tenants. The Gradle tests start their own signed OIDC
+fixture, generate disposable certificates, and verify actual OIDC signature,
+issuer, audience, expiry and tenant/role behavior against real PostgreSQL.
 
 ## Issuer configuration
 
@@ -164,8 +212,8 @@ With the local identity fixture and the seeded active tenant, obtain a
 Register a synthetic issuer:
 
 ```sh
-curl -i -X POST http://localhost:8080/api/v1/issuers \\
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \\
+curl -i -X POST http://localhost:8080/api/v1/issuers \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"taxId":"0190000000001","legalName":"Demo Issuer","headOfficeAddress":"Cuenca","environment":"TEST"}'
 ```
 
@@ -231,12 +279,12 @@ Generate a disposable signing fixture with JDK `keytool` (choose a disposable
 password, use a temporary directory, and do not commit the file):
 
 ```sh
-keytool -genkeypair -alias billing-local -keyalg RSA -keysize 2048 \\
-  -dname 'CN=Synthetic billing signer' -validity 365 -storetype PKCS12 \\
+keytool -genkeypair -alias billing-local -keyalg RSA -keysize 2048 \
+  -dname 'CN=Synthetic billing signer' -validity 365 -storetype PKCS12 \
   -keystore /tmp/billing-local.p12
 read -rs -p 'Fixture certificate password: ' CERTIFICATE_PASSWORD; echo
-curl -i -X POST "http://localhost:8080/api/v1/issuers/$ISSUER_ID/certificates" \\
-  -H "Authorization: Bearer $TOKEN" \\
+curl -i -X POST "http://localhost:8080/api/v1/issuers/$ISSUER_ID/certificates" \
+  -H "Authorization: Bearer $TOKEN" \
   -F 'file=@/tmp/billing-local.p12' -F "password=$CERTIFICATE_PASSWORD"
 ```
 
@@ -276,7 +324,7 @@ numbers are never reused. The 49-digit
 SRI access key uses the issue date, type, issuer, environment, locations,
 sequence, saved eight-digit numeric code, normal issuance code 1, and
 Modulo 11. The saved numeric code and number will be persisted alongside
-document acceptance in the later issuance workflow.
+document acceptance in the issuance transaction.
 
 ## Document identity and lifecycle
 
@@ -311,7 +359,7 @@ actor/source and UTC instant. Acceptance starts at version zero with an event.
 Duplicate notifications and late results do not create a new transition or
 downgrade a terminal document. An empty reply, timeout or ordinary retry is
 not a fiscal refusal. Competing actual writes must match the current version
-and state. The issuance, network and query endpoints are delivered separately.
+and state. The issuance, network and query operations below share these persisted facts.
 
 ## Fiscal identification and exact amounts
 
@@ -399,8 +447,8 @@ from explicit non-retryable failure and completion.
 | BILLING_JOB_INITIAL_BACKOFF | PT5S |
 | BILLING_JOB_MAX_BACKOFF | PT5M |
 
-S17/S18 register issuance and lookup handlers. When connected, the issuance
-claim must transition eligible documents in the same short transaction and use
+The issuance, authorization lookup, RIDE and webhook handlers use the shared queue. The issuance
+claim transitions eligible documents in the same short transaction and uses
 a claim-token check before authorizing transmission. A handler may not promise
 exactly-once external effects merely from a lease; the durable reception
 marker and review/reconciliation decisions are workflow responsibilities.
@@ -411,3 +459,48 @@ retry and exhaustion, enqueue rollback/coalescence, a fake worker that
 verifies the committed lease from an independent database session, a
 61-second successful execution on a 60-second lease, and a competing worker
 that reclaims and finalizes before the old worker returns.
+
+
+## Billing workflows
+
+Every issuance route requires a writer/admin bearer token and an
+`Idempotency-Key`. The body is an English typed business request, not XML,
+an issuer RUC override, a tenant override or an official access key.
+OpenAPI at `/q/openapi` is the HTTP contract.
+
+| POST route | SRI root / selected target version | Complete synthetic request |
+| --- | --- | --- |
+| /api/v1/invoices | factura 1.1.0 | [invoice-mixed.json](docs/fixtures/invoice-mixed.json) |
+| /api/v1/credit-notes | notaCredito 1.1.0 | [credit-note-zero.json](docs/fixtures/credit-note-zero.json) |
+| /api/v1/debit-notes | notaDebito 1.0.0 | [debit-note-zero.json](docs/fixtures/debit-note-zero.json) |
+| /api/v1/withholding-certificates | comprobanteRetencion 2.0.0 ATS | [withholding-domestic.json](docs/fixtures/withholding-domestic.json) |
+| /api/v1/dispatch-guides | guiaRemision 1.1.0 | [dispatch-guide.json](docs/fixtures/dispatch-guide.json) |
+
+Issue acceptance is normally 202 and includes a Location pointing to the
+tenant-owned document. Equivalent replay returns the same document/key,
+with no new number/job; changed input for the same key returns 409.
+`Prefer: wait=5` optionally waits at most five seconds for a final result
+without holding a database transaction. See
+[issuance recovery](docs/issuance-recovery.md) and
+[authorization reconciliation](docs/authorization-reconciliation.md).
+
+GET `/api/v1/documents` searches/filter-pages with an opaque cursor.
+GET `/api/v1/documents/{id}` reads details, original SRI messages and local
+review reason. The tenant-scoped artifact routes provide exact signed XML,
+authorization wrapper and RIDE (404 until available). Reads never send SOAP.
+POST `/{id}/cancel` under the documents collection is local cancellation
+only before the first claim; POST `/{id}/reconcile` is authorization lookup
+only, never resubmission. See [queries](docs/document-queries.md),
+[cancellation](docs/local-cancellation.md), and [RIDE](docs/ride-rendering.md).
+
+HTTP 400/401/403/404/409/413/422/503 errors use problem details. A successful
+HTTP document read can report REJECTED or REVIEW_REQUIRED; those are fiscal
+workflow states with original SRI evidence/local diagnostic categories,
+not an HTTP transport status.
+
+[Webhooks](docs/webhooks.md) deliver signed durable events to approved
+receivers. [Operations](docs/operations.md) documents admin audit, correlation,
+health and metric series. The three optional extensions are tracked
+individually: #32 purchase settlements (type 03), #33 explicit email delivery,
+and #34 tenant SSE. They are not inferred to be part of the five-route core
+contract. See the [parity matrix](docs/migration-coverage.md).
