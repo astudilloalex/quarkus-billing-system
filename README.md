@@ -13,7 +13,7 @@ and the [operator runbook](docs/operations.md).
 
 **Release gate:** local fixtures and signed SOAP/PDF integration tests do not
 establish compliance with the current SRI fiscal XSDs. The original fiscal
-ZIPs and technical guide 2.34 are still required in
+ZIPs and original technical guide PDF bytes/hash are still required in
 [the pinned XML contract](docs/sri-xml-contracts.md). The packaged business
 adapter fails closed when those assets are unavailable. Never send fixture
 documents to a live SRI endpoint.
