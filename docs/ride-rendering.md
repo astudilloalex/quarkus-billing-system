@@ -37,16 +37,19 @@ database transaction surrounds that work.
 ## Fiscal source and limitations
 
 The [official SRI electronic invoicing page](https://www.sri.gob.ec/facturacion-electronica)
-lists the current technical guide 2.34 (July 2026) and the fiscal archives.
-Their original archive bytes and current Annex 26 are still required by
-`docs/sri-xml-contracts.md`. Those downloads remain a release gate. The
-available earlier [offline guide 2.32](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/29562323-2e76-42f5-abb6-cb7ac542c3c6/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.32.pdf),
-Annex 2 sections 9.20–9.21, describes an optional barcode and placement
-guidance referring to GS1-128. The local implementation includes an ordinary
-Code 128 symbol of the exact 49-digit access key, as well as human-readable
-digits; it does not claim a specific GS1 application identifier or FNC1
-contract. Decoding the local symbol establishes only the contents of the
-generated symbol. Confirm the applicable annex and encoding before release.
+lists the current [technical guide 2.34 (July 2026)](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/f8d9bb36-5632-4f96-b463-b9265b55338c/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.34.pdf).
+The official PDF text and examples are now verified (2026-12-05).
+Section 9.19 describes the Annex 2 printed models (pages 60–65);
+sections 9.20–9.21 and Annex 2 state that the barcode is optional and
+give GS1-128 placement guidance. Our local symbol is an ordinary
+Code 128 encoding of the exact 49-digit access key, with the key also
+printed as text; no unverified GS1 application identifier/FNC1 contract
+is asserted. Annex 26, page 135, requires the applicable third-party
+provider RUC in additional information and shows it in the RIDE. We
+print the exact `RUC Proveedor` value retained in the authorization
+wrapper, not the current configuration. Original fiscal ZIPs and
+transferable guide bytes/hash remain the release gate in
+`docs/sri-xml-contracts.md`; local PDF tests do not claim XSD validity.
 
 The document names (FACTURA, NOTA DE CRÉDITO, NOTA DE DÉBITO, COMPROBANTE DE
 RETENCIÓN, GUÍA DE REMISIÓN), original SRI authorization metadata, and fiscal
