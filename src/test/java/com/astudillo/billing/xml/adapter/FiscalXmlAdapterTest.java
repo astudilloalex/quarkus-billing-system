@@ -176,6 +176,33 @@ class FiscalXmlAdapterTest {
         } finally {stub.stop(0);}
     }
 
+    @Test
+    void originalW3cSignatureSchemaAndDtdDependenciesCompileThroughLocalPins() throws Exception {
+        var loader=FiscalXmlAdapterTest.class.getClassLoader();
+        var pins=new Properties();
+        try(var stream=loader.getResourceAsStream("sri/schema-pins.properties")) {
+            assertNotNull(stream);
+            pins.load(new InputStreamReader(stream,StandardCharsets.UTF_8));
+        }
+        // A test-only wrapper exercises the actual W3C import, not an
+        // unofficial replacement for one of the missing SRI document XSDs.
+        String schema=mechanicsSchema("xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"",
+                "<xs:import namespace=\"http://www.w3.org/2000/09/xmldsig#\" schemaLocation=\"xmldsig-core-schema.xsd\"/>",false)
+                .replace("<xs:element name=\"infoFactura\" type=\"xs:string\"/>",
+                        "<xs:element name=\"infoFactura\" type=\"xs:string\"/><xs:element ref=\"ds:Signature\" minOccurs=\"0\"/>");
+        pins.putAll(pins(schema,false));
+        var registry=new LocalSchemaRegistry(pins,path->{
+            if(SCHEMA_RESOURCE.equals(path))return bytes(schema);
+            try(var input=loader.getResourceAsStream(path)){
+                if(input==null)throw new FileNotFoundException();return input.readAllBytes();
+            }
+        });
+        assertEquals(FULL_SCHEMA,registry.validate(INVOICE,"1.1.0",bytes(mechanicsXml("")),UNSIGNED));
+        var failure=assertThrows(FiscalXmlFailure.class,()->registry.validate(INVOICE,"1.1.0",
+                bytes(mechanicsXml("<ds:Signature xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"/>")),SIGNED));
+        assertEquals(INVALID_XML,failure.kind(),"The original W3C schema still requires its actual Signature children.");
+    }
+
     private static FiscalDocument accepted(DocumentType type) {
         String version=switch(type){case INVOICE,CREDIT_NOTE,DISPATCH_GUIDE->"1.1.0";case DEBIT_NOTE->"1.0.0";case WITHHOLDING_CERTIFICATE->"2.0.0";};
         var series=new FiscalSeries(UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),TAX_ID,"001","002",type,SriEnvironment.TEST);

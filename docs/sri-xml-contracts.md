@@ -20,16 +20,31 @@ The later purchase-settlement extension #32 uses the separate [XML y XSD
 Liquidación.zip](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/ee386507-04f8-4a45-b9cd-6d4e4c6ac1e6/XML%20y%20XSD%20Liquidaci%C3%B3n.zip)
 release, not an invoice schema. The authoritative XML signature schema is
 [W3C XML Signature core schema](https://www.w3.org/TR/xmldsig-core/xmldsig-core-schema.xsd).
-If it declares additional dependencies, pin the exact needed official resources
-as well.
+The original schema declares an external XML Schema DTD, which itself
+references the datatypes DTD. All three original W3C resources are pinned
+locally without editing their declarations or constraints.
 
-**Retrieval/verification remains incomplete.** On 2026-12-05 the six official
-ZIP GETs each timed out with no bytes (curl exit 28); the W3C schema GET returned
-HTTP 403. We do not have verified archive bytes, member names, schema signature
-cardinality, example bytes, retrieval hashes, or a completed resource index
-yet. No replacement schema is supplied. Runtime validation fails closed with
-`CONTRACT_UNAVAILABLE` until the selected official schema and its imports are
-pinned.
+| Original W3C resource (retrieved 2026-12-05) | SHA-256 |
+| --- | --- |
+| [xmldsig-core-schema.xsd](https://www.w3.org/TR/xmldsig-core/xmldsig-core-schema.xsd) | `d102ad3df7664c307e0c2c776ba4a90513b1969974d8a940bae1a77f9f21e15d` |
+| [XMLSchema.dtd](https://www.w3.org/2001/XMLSchema.dtd) | `2032ead9fd47a61b22fe56aa02be1840bd9bb9015b0c0d3f1e8aac75dd91c3b9` |
+| [datatypes.dtd](https://www.w3.org/2001/datatypes.dtd) | `6946432ca7af2e9584f91b48564111fd2c73c8debbbcd9a0e3f5ddd382eeb51c` |
+
+The published signature XSD retains its declared HTTP DTD system ID; the
+resolver returns only the pinned local bytes for that ID and the relative
+datatypes dependency. Runtime document DTDs remain disabled.
+
+**Fiscal retrieval/verification remains incomplete.** On 2026-12-05 all six
+official fiscal ZIP GETs (including the optional purchase-settlement archive)
+timed out with zero bytes (curl exit 28), both before and after a retry with
+longer deadlines. The official invoice alternate query-style URL and current
+technical-sheet retrieval also timed out. The three original W3C resources
+above were subsequently retrieved successfully and their exact bytes and
+hashes are pinned. We do not yet have the original SRI archive bytes, member
+names, fiscal schema signature cardinality, example bytes or retrieval
+hashes. No replacement fiscal schema is supplied. Runtime fiscal validation
+fails closed with `CONTRACT_UNAVAILABLE` until the selected official root
+schema is pinned.
 
 ## Pinning procedure (required before merging this story)
 
@@ -101,7 +116,9 @@ Diagnostics retain a bounded validation code and location, not fiscal text.
 These tests exercise all five serializer roots and representative ordered
 bodies, escaped text, date/decimal formatting, provider policy, missing and
 altered pins, required-child and version/type rejection, signature-stage
-selection, a synthetic local import, and zero external fetches. The synthetic
+selection, a synthetic local import, and zero external fetches. A separate test compiles the original W3C XML
+Signature schema through its pinned DTD dependency chain, then demonstrates
+that an empty signature fails the original schema constraints. The synthetic
 schemas are **only test mechanics**; they do not represent any SRI or W3C
 contract. Official offline example validation and Annex 26 verification
 remain explicit acceptance gates.
