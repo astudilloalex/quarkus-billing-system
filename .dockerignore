@@ -1,0 +1,13 @@
+*
+!gradlew
+!settings.gradle.kts
+!build.gradle.kts
+!gradle/
+!gradle/**
+!src/
+!src/main/
+!src/main/**
+!scripts/
+!scripts/local/
+!scripts/local/HealthProbe.java
+!scripts/local/FixtureServer.java
