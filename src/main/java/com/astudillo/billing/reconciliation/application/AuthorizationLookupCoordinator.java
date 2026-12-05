@@ -134,7 +134,9 @@ public class AuthorizationLookupCoordinator implements JobTerminalFailureHook {
             return artifacts.storeOnce(job.tenantId(),job.documentId(),ArtifactKind.AUTHORIZED_XML,wrapper)
                     .chain(()->transition(document,cycle,TransitionCommand.Signal.AUTHORIZATION_CONFIRMED,
                             evidence,record.messages(),"sri-authorization",at))
-                    .chain(()->progress.record(job,AUTHORIZED,at)).replaceWith(new JobHandler.Completed());
+                    .chain(()->progress.record(job,AUTHORIZED,at))
+                    .chain(()->jobs.enqueue(job.tenantId(),job.documentId(),JobKind.RIDE_RENDER,job.documentId().toString(),at))
+                    .replaceWith(new JobHandler.Completed());
         });
     }
     private Uni<JobHandler.Result> reject(FiscalDocument document,BillingJob job,LookupProgress cycle,
