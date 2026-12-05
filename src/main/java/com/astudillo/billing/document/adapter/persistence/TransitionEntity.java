@@ -19,14 +19,15 @@ public class TransitionEntity {
     public String source;
     @Column(name="occurred_at") public Instant occurredAt;
     @Column(name="sri_messages") public String messagesJson;
+    @Column(name="local_reason",updatable=false) public String localReason;
 
     protected TransitionEntity() {}
     TransitionEntity(DocumentTransition event,ObjectMapper mapper) {
         id=event.id();tenantId=event.tenantId();documentId=event.documentId();version=event.version();
         previous=event.previous();current=event.current();actor=event.actor();source=event.source();
-        occurredAt=event.occurredAt();messagesJson=DocumentJson.write(mapper,event.messages());
+        occurredAt=event.occurredAt();messagesJson=DocumentJson.write(mapper,event.messages());localReason=event.localReason();
     }
     DocumentTransition toDomain(ObjectMapper mapper) {
-        return new DocumentTransition(id,tenantId,documentId,version,previous,current,actor,source,occurredAt,DocumentJson.messages(mapper,messagesJson));
+        return new DocumentTransition(id,tenantId,documentId,version,previous,current,actor,source,occurredAt,DocumentJson.messages(mapper,messagesJson),localReason);
     }
 }
