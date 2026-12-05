@@ -6,8 +6,8 @@ import io.smallrye.mutiny.Uni;
 import java.util.UUID;
 
 /**
- * Local preparation boundary. The production bridge will use the official
- * FiscalXml/FiscalSigner adapters. No network call or database transaction.
+ * Local preparation boundary. The production bridge uses the pinned
+ * FiscalXml/FiscalSigner adapters. No network call or caller-held transaction.
  */
 public interface IssuancePreparation {
     Uni<byte[]> unsigned(FiscalDocument document);
