@@ -77,6 +77,82 @@ paths:
           content:
             application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
         '422': {$ref: '#/components/responses/ValidationFailure'}
+  /api/v1/invoices:
+    post:
+      summary: Accept a sales invoice for issuance
+      description: Writer or admin. The server allocates the fiscal identity; the required idempotency key replays the original document. Only VAT classifications supported by the dated catalog are accepted; payments equal the calculated total.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: Prefer, in: header, schema: {type: string, example: 'wait=5'}, description: Optional bounded wait of at most five seconds.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InvoiceRequest'}
+            example:
+              issuerId: '00000000-0000-4000-8000-000000000010'
+              emissionPointId: '00000000-0000-4000-8000-000000000012'
+              issueDate: '2025-02-07'
+              buyer: {identificationTypeCode: '05', identificationNumber: '0100000000', legalName: Synthetic Buyer}
+              lines:
+                - productCode: BOOK-01
+                  description: Printed book
+                  quantity: 2
+                  unitPrice: 12.50
+                  discount: 1.00
+                  taxes: [{taxCode: '2', rateCode: '0', rate: 0, taxableBase: 24.00, amount: 0.00}]
+              payments: [{methodCode: '01', amount: 24.00}]
+      responses:
+        '202':
+          description: Accepted or replayed; work may remain.
+          headers:
+            Location: {schema: {type: string, format: uri-reference}}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}
+        '200':
+          description: A finished decision within the requested wait.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}
+        '400': {description: Malformed request or missing idempotency key.}
+        '401': {description: Authentication required.}
+        '403': {description: Writer or administrator permission required.}
+        '404': {description: Issuer or emission point not found in this tenant.}
+        '409': {description: Changed input for an existing key or inactive/unusable configuration.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+  /api/v1/invoices/preview:
+    post:
+      summary: Preview unsigned non-issued invoice XML
+      description: Always TEST environment (1), numeric code 00000000 and the supplied positive nine-digit preview sequence. Never allocates a sequence, requires a certificate, stores a document or sends SOAP. Preview keys are synthetic and must not be issued.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InvoicePreviewRequest'}
+            example:
+              issuerId: '00000000-0000-4000-8000-000000000010'
+              emissionPointId: '00000000-0000-4000-8000-000000000012'
+              issueDate: '2025-02-07'
+              previewSequence: '000000042'
+              buyer: {identificationTypeCode: '05', identificationNumber: '0100000000', legalName: Synthetic Buyer}
+              lines:
+                - productCode: BOOK-01
+                  description: Printed book
+                  quantity: 2
+                  unitPrice: 12.50
+                  discount: 1.00
+                  taxes: [{taxCode: '2', rateCode: '0', rate: 0, taxableBase: 24.00, amount: 0.00}]
+              payments: [{methodCode: '01', amount: 24.00}]
+      responses:
+        '200':
+          description: Unsigned XML for inspection, not an issued document.
+          content:
+            application/xml: {schema: {type: string}}
+        '404': {description: Scoped configuration not found.}
+        '409': {description: Inactive issuing hierarchy.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+        '503': {description: Verified required XML contract or configuration not available; no unvalidated preview is served.}
 components:
   securitySchemes:
     bearerAuth:
@@ -212,6 +288,122 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/FieldError'
+    DocumentStatus:
+      type: object
+      required: [id, documentType, status, accessKey]
+      properties:
+        id: {type: string, format: uuid}
+        documentType: {type: string, enum: [INVOICE, CREDIT_NOTE, DEBIT_NOTE, WITHHOLDING_CERTIFICATE, DISPATCH_GUIDE]}
+        status: {type: string, enum: [QUEUED, PROCESSING, RECEIVED, AUTHORIZED, REJECTED, REVIEW_REQUIRED, CANCELLED]}
+        accessKey: {type: string, pattern: '^[0-9]{49}$'}
+    FiscalParty:
+      type: object
+      additionalProperties: false
+      required: [identificationTypeCode, identificationNumber, legalName]
+      properties:
+        identificationTypeCode: {type: string, enum: ['04', '05', '06', '07', '08']}
+        identificationNumber: {type: string, minLength: 1, maxLength: 20}
+        legalName: {type: string, minLength: 1, maxLength: 300}
+        address: {type: string, minLength: 1, maxLength: 300}
+        email: {type: string, minLength: 1, maxLength: 254}
+        phone: {type: string, minLength: 1, maxLength: 30}
+    NamedFiscalField:
+      type: object
+      additionalProperties: false
+      required: [name, value]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 300}
+        value: {type: string, minLength: 1, maxLength: 300}
+    FiscalTax:
+      type: object
+      additionalProperties: false
+      required: [taxCode, rateCode, rate, taxableBase, amount]
+      properties:
+        taxCode: {type: string, pattern: '^[0-9]$', example: '2'}
+        rateCode: {type: string, pattern: '^[0-9]{1,4}$', example: '0'}
+        rate: {type: number, minimum: 0, multipleOf: 0.01}
+        taxableBase: {type: number, minimum: 0, multipleOf: 0.01}
+        amount: {type: number, minimum: 0, multipleOf: 0.01}
+    FiscalSaleLine:
+      type: object
+      additionalProperties: false
+      required: [productCode, description, quantity, unitPrice, discount, taxes]
+      properties:
+        productCode: {type: string, minLength: 1, maxLength: 25}
+        auxiliaryCode: {type: string, minLength: 1, maxLength: 25}
+        description: {type: string, minLength: 1, maxLength: 300}
+        quantity: {type: number, exclusiveMinimum: 0, multipleOf: 0.000001}
+        unitPrice: {type: number, minimum: 0, multipleOf: 0.000001}
+        discount: {type: number, minimum: 0, multipleOf: 0.01, description: Absolute line discount.}
+        taxes:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items: {$ref: '#/components/schemas/FiscalTax'}
+        attributes:
+          type: array
+          maxItems: 3
+          items: {$ref: '#/components/schemas/NamedFiscalField'}
+    FiscalPayment:
+      type: object
+      additionalProperties: false
+      required: [methodCode, amount]
+      properties:
+        methodCode: {type: string, pattern: '^[0-9]{2}$', example: '01'}
+        amount: {type: number, minimum: 0, multipleOf: 0.01}
+        term: {type: integer, minimum: 1, description: Supply together with timeUnit.}
+        timeUnit: {type: string, enum: [DAYS, MONTHS, YEARS]}
+    InvoiceRequest:
+      type: object
+      additionalProperties: false
+      required: [issuerId, emissionPointId, issueDate, buyer, lines, payments]
+      properties:
+        issuerId: {type: string, format: uuid}
+        emissionPointId: {type: string, format: uuid}
+        issueDate: {type: string, format: date}
+        buyer: {$ref: '#/components/schemas/FiscalParty'}
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: {$ref: '#/components/schemas/FiscalSaleLine'}
+        payments:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {$ref: '#/components/schemas/FiscalPayment'}
+        dispatchGuideNumber: {type: string, pattern: '^[0-9]{3}-[0-9]{3}-[0-9]{9}$'}
+        additionalFields:
+          type: array
+          maxItems: 14
+          description: Includes named contact fields and reserves one provider slot. Provider identification is configuration-only.
+          items: {$ref: '#/components/schemas/NamedFiscalField'}
+    InvoicePreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [issuerId, emissionPointId, issueDate, previewSequence, buyer, lines, payments]
+      properties:
+        issuerId: {type: string, format: uuid}
+        emissionPointId: {type: string, format: uuid}
+        issueDate: {type: string, format: date}
+        buyer: {$ref: '#/components/schemas/FiscalParty'}
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: {$ref: '#/components/schemas/FiscalSaleLine'}
+        payments:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {$ref: '#/components/schemas/FiscalPayment'}
+        dispatchGuideNumber: {type: string, pattern: '^[0-9]{3}-[0-9]{3}-[0-9]{9}$'}
+        additionalFields:
+          type: array
+          maxItems: 14
+          description: Includes named contact fields and reserves one provider slot. Provider identification is configuration-only.
+          items: {$ref: '#/components/schemas/NamedFiscalField'}
+        previewSequence: {type: string, pattern: '^[0-9]{9}$', example: '000000042', description: Positive preview-only sequence; never allocated or persisted.}
   responses:
     ValidationFailure:
       description: A well-formed request violates field or business constraints.

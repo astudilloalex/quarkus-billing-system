@@ -19,6 +19,7 @@ final class ProblemResponses {
             case FORBIDDEN -> 403;
             case NOT_FOUND -> 404;
             case CONFLICT -> 409;
+            case UNAVAILABLE -> 503;
         };
         var errors = failure.errors().stream()
                 .map(field -> new Problem.FieldError(field.field(), field.message()))
