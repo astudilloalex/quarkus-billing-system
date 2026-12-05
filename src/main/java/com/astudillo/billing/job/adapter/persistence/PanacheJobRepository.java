@@ -84,7 +84,7 @@ public class PanacheJobRepository implements JobRepository,PanacheRepositoryBase
         var registered=hooks.stream().toList();
         for(var job:claimed) {
             for(var hook:registered) if(hook.kind()==job.kind()) {
-                state=state.chain(()->hook.onClaim(job,now));
+                state=state.chain(()->CorrelationContext.duringJob(job.correlationId(),job.id(),()->hook.onClaim(job,now)));
             }
         }
         return state.replaceWith(claimed);
