@@ -13,6 +13,7 @@ import com.astudillo.billing.invoice.adapter.xml.InvoiceWireMapper;
 import com.astudillo.billing.creditnote.adapter.xml.CreditNoteWireMapper;
 import com.astudillo.billing.debitnote.adapter.xml.DebitNoteWireMapper;
 import com.astudillo.billing.withholding.adapter.xml.WithholdingWireMapper;
+import com.astudillo.billing.dispatchguide.adapter.xml.DispatchGuideWireMapper;
 import com.astudillo.billing.signature.application.FiscalSigner;
 import com.astudillo.billing.xml.application.FiscalXml;
 import com.astudillo.billing.xml.adapter.UnvalidatedWireFixture;
@@ -97,6 +98,7 @@ class IssuanceWorkflowTest {
     @Inject CreditNoteWireMapper creditMapper;
     @Inject DebitNoteWireMapper debitMapper;
     @Inject WithholdingWireMapper withholdingMapper;
+    @Inject DispatchGuideWireMapper guideMapper;
     @Inject Instance<FiscalWireMapper> wireMappers;
     @Inject FiscalSigner fiscalSigner;
     @Inject IssuancePreparation realPreparation;
@@ -1026,6 +1028,71 @@ class IssuanceWorkflowTest {
         assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.WITHHOLDING_CERTIFICATE,SriEnvironment.TEST))));
         given().accept("application/json").get("/q/openapi").then().statusCode(200)
                 .body("paths.'/api/v1/withholding-certificates'.post.requestBody.content.'application/json'.example.supportingDocuments[1].supportCode",equalTo("02"));
+    }
+
+    @Test void dispatchGuidePreservesDistinctRecipientsGoodsAndOptionalReferencesWithoutMoney()throws Throwable{
+        String route="/api/v1/dispatch-guides",token=OidcTokens.token(tenant,"billing-writer","valid");
+        var body=invoiceFixture("dispatch-guide.json");String key="guide-"+UUID.randomUUID();
+        var accepted=postFiscalDocument(token,key,body,route);
+        assertEquals(DocumentType.DISPATCH_GUIDE,accepted.identity().series().documentType());
+        assertEquals("0804202606",accepted.identity().accessKey().substring(0,10));
+        var xml=xmlDocument(UnvalidatedWireFixture.serialize(accepted,guideMapper));
+        assertEquals("guiaRemision",xml.getDocumentElement().getTagName());assertEquals("1.1.0",xml.getDocumentElement().getAttribute("version"));
+        assertEquals("08/04/2026",xmlText(xml,"fechaIniTransporte"));assertEquals("09/04/2026",xmlText(xml,"fechaFinTransporte"));
+        assertEquals("ABC1234",xmlText(xml,"placa"));assertEquals("0100000000003",xmlText(xml,"rucTransportista"));
+        var destinations=xml.getElementsByTagName("destinatario");assertEquals(2,destinations.getLength());
+        var first=(org.w3c.dom.Element)destinations.item(0);var second=(org.w3c.dom.Element)destinations.item(1);
+        assertEquals("0100000000001",elementText(first,"identificacionDestinatario"));assertEquals("0100000000",elementText(second,"identificacionDestinatario"));
+        assertEquals("Fixture destination A",elementText(first,"dirDestinatario"));assertEquals("Fixture destination B",elementText(second,"dirDestinatario"));
+        assertEquals("SHIP-A",elementText(first,"codigoInterno"));assertEquals("2.50",elementText(first,"cantidad"));
+        assertEquals("SHIP-B",elementText(second,"codigoInterno"));assertEquals("3.125",elementText(second,"cantidad"));
+        assertEquals("0001",elementText(first,"codigoAdicional"));assertEquals("003",elementText(first,"codEstabDestino"));
+        assertEquals("SYNTHETIC-001",elementText(first,"docAduaneroUnico"));assertEquals("Cuenca - Azogues",elementText(first,"ruta"));
+        assertEquals("001-002-000000123",elementText(first,"numDocSustento"));
+        assertEquals("1234567890",elementText(first,"numAutDocSustento"));assertEquals("02/04/2026",elementText(first,"fechaEmisionDocSustento"));
+        assertEquals(0,second.getElementsByTagName("numAutDocSustento").getLength());assertEquals(0,second.getElementsByTagName("numDocSustento").getLength());
+        for(String absent:List.of("tipoIdentificacionDestinatario","email","telefono","precioUnitario","impuestos","importeTotal","totalSinImpuestos","totalDescuento"))
+            assertEquals(0,xml.getElementsByTagName(absent).getLength(),absent);
+        var snapshotRecipients=(List<?>)accepted.snapshot().fiscalData().get("recipients");
+        assertEquals("04",((Map<?,?>)snapshotRecipients.get(0)).get("identificationTypeCode"));
+        assertEquals("05",((Map<?,?>)snapshotRecipients.get(1)).get("identificationTypeCode"));
+        assertEquals("recipient@example.invalid",((Map<?,?>)snapshotRecipients.get(0)).get("email"));
+        assertEquals(accepted.identity().id(),postFiscalDocument(token,key,body,route).identity().id());
+        runMappedDocument(accepted,guideMapper);assertEquals(RECEIVED,document(accepted).state());
+        String record=authorizationRecord("AUTORIZADO",accepted,artifact(accepted,SIGNED_XML));
+        sri.lookupResponse.set(queried->authorizationReply(queried,record));runLookup(accepted,DEFAULT_LOOKUP,5);
+        assertEquals(AUTHORIZED,document(accepted).state());assertEquals(1,authorizedArtifactCount(accepted));
+
+        var without=postFiscalDocument(token,"guide-no-reference-"+UUID.randomUUID(),invoiceFixture("dispatch-guide-no-reference.json"),route);
+        var noReference=xmlDocument(UnvalidatedWireFixture.serialize(without,guideMapper));
+        assertEquals(2,noReference.getElementsByTagName("destinatario").getLength());assertEquals(0,noReference.getElementsByTagName("codDocSustento").getLength());
+        assertEquals(0,noReference.getElementsByTagName("numDocSustento").getLength());assertEquals(0,noReference.getElementsByTagName("importeTotal").getLength());
+        runMappedDocument(without,guideMapper);assertEquals(RECEIVED,document(without).state());
+        assertEquals("000000002",without.identity().sequence());assertEquals(2,sri.receptions.get());assertEquals(2,countTenantDocuments());
+        var site=VertxContextSupport.subscribeAndAwait(()->locations.resolvePoint(tenant,point)).orElseThrow();
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.INVOICE,SriEnvironment.TEST))));
+    }
+
+    @Test void invalidGuideDatesIdentificationAndItemsNeverQueue()throws Throwable{
+        String route="/api/v1/dispatch-guides",token=OidcTokens.token(tenant,"billing-writer","valid");
+        var body=invoiceFixture("dispatch-guide.json");
+        var end=body.deepCopy();end.put("transportEndDate","2026-04-07");assertFiscalError(token,end,422,"transportEndDate",route);
+        var start=body.deepCopy();start.put("transportStartDate","2026-04-09");assertFiscalError(token,start,422,"transportStartDate",route);
+        var wrongId=body.deepCopy();((ObjectNode)wrongId.path("recipients").get(0)).put("identificationNumber","0100000000");
+        assertFiscalError(token,wrongId,422,"recipients[0].identificationNumber",route);
+        var empty=body.deepCopy();((ObjectNode)empty.path("recipients").get(1)).putArray("items");
+        assertFiscalError(token,empty,422,"recipients[1].items",route);
+        var quantity=body.deepCopy();((ObjectNode)quantity.path("recipients").get(0).path("items").get(0)).put("quantity",0);
+        assertFiscalError(token,quantity,422,"recipients[0].items[0].quantity",route);
+        var money=body.deepCopy();((ObjectNode)money.path("recipients").get(0).path("items").get(0)).put("unitPrice",10);
+        assertFiscalError(token,money,422,"recipients[0].items[0].unitPrice",route);
+        var ref=body.deepCopy();((ObjectNode)ref.path("recipients").get(0).path("supportingDocument")).put("authorizationNumber","0".repeat(49));
+        assertFiscalError(token,ref,422,"recipients[0].supportingDocument.authorizationNumber",route);
+        assertEquals(0,countTenantDocuments());assertEquals(0,countTenantJobs());assertEquals(0,countTenantRows("billing.issuance_keys"));
+        var site=VertxContextSupport.subscribeAndAwait(()->locations.resolvePoint(tenant,point)).orElseThrow();
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.DISPATCH_GUIDE,SriEnvironment.TEST))));
+        given().accept("application/json").get("/q/openapi").then().statusCode(200)
+                .body("paths.'/api/v1/dispatch-guides'.post.requestBody.content.'application/json'.example.recipients[1].identificationTypeCode",equalTo("05"));
     }
 
     private ObjectNode invoiceFixture(String name)throws IOException{
