@@ -38,7 +38,7 @@ datatypes dependency. Runtime document DTDs remain disabled.
 official fiscal ZIP GETs (including the optional purchase-settlement archive)
 timed out with zero bytes (curl exit 28), both before and after a retry with
 longer deadlines. The official invoice alternate query-style URL and current
-technical-sheet retrieval also timed out. The three original W3C resources
+technical-sheet retrieval also timed out. The current official guide is now readable through its published PDF text and page image; original transferable PDF bytes/hash remain unavailable. The three original W3C resources
 above were subsequently retrieved successfully and their exact bytes and
 hashes are pinned. We do not yet have the original SRI archive bytes, member
 names, fiscal schema signature cardinality, example bytes or retrieval
@@ -67,7 +67,7 @@ schema is pinned.
    `resource`, and `sha256`; `type` defaults to the XML Schema namespace.
    The registry does not permit arbitrary locations or network fallback.
 4. Verify the exact reserved field spelling and applicability against the
-   official technical sheet's Annex 26. Set `provider-field` in that same
+   official technical sheet's Annex 26 (the exact name is now confirmed). Set `provider-field` in that same
    pinned index only after verifying the source.
 5. Add the official examples to the offline test suite and validate the original
    bytes against the five complete schemas. If a signature is mandatory,
@@ -90,16 +90,20 @@ it does not infer the distinct Negocio Popular classification.
 
 The [SRI provider notice under resolution NAC-DGERCGC26-00000027](https://www.sri.gob.ec/detalle-noticias?idnoticia=1318&marquesina=1)
 requires third-party billing users to include the provider RUC in additional
-information. The [pinned upstream helper](https://github.com/AngeloBarzolaVillamar/open-api-facturacion-sri/blob/b41a7c79ba3fb2f0977efd3065bc126e1d9651ac/src/modules/sri/services/sri-base.service.ts)
-uses `RUCProveedorSistema`. That is a reference alias, not verified Annex 26
-wire spelling. The current official
-[sheet 2.34](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/f8d9bb36-5632-4f96-b463-b9265b55338c/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.34.pdf)
-could not be read. The provider policy requires a verified field name before
-emitting it, takes the value from `BILLING_SRI_PROVIDER_RUC`, deduplicates
-matching entries, and rejects a conflicting or untrusted client-supplied
-managed field. `BILLING_SRI_PROVIDER_RUC_REQUIRED=true` is required for
-third-party deployments subject to this requirement. No default provider RUC
-is invented.
+information. The [official sheet 2.34](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/f8d9bb36-5632-4f96-b463-b9265b55338c/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.34.pdf),
+updated July 2026, Annex 26 (printed page 135), was inspected through the
+official PDF text and example page on 2026-12-05. It specifies the exact
+name attribute `RUC Proveedor` on the lowercase `campoAdicional` in
+`infoAdicional`, with the provider's RUC as text. The example also shows
+the value on the RIDE. That exact spelling is now the classpath pin;
+the legacy `RUCProveedorSistema` is a reserved alias, not emitted.
+The value comes only from `BILLING_SRI_PROVIDER_RUC`. The policy rejects
+conflicting/untrusted fields and deduplicates matching aliases.
+`BILLING_SRI_PROVIDER_RUC_REQUIRED=true` is required for third-party
+deployments subject to the requirement. No default RUC is invented.
+The original PDF bytes/hash and fiscal archive bytes remain outstanding;
+this confirms the source wording, not an actual XSD result.
+
 
 Validation is offloaded through Quarkus' Vert.x worker boundary, outside the
 caller's database transaction. The hardened parser refuses document DTDs and
@@ -120,5 +124,4 @@ selection, a synthetic local import, and zero external fetches. A separate test 
 Signature schema through its pinned DTD dependency chain, then demonstrates
 that an empty signature fails the original schema constraints. The synthetic
 schemas are **only test mechanics**; they do not represent any SRI or W3C
-contract. Official offline example validation and Annex 26 verification
-remain explicit acceptance gates.
+contract. Annex 26 source spelling is verified from the official guide text/example; original PDF/ZIP bytes, hashes and fiscal example validation remain explicit acceptance gates.

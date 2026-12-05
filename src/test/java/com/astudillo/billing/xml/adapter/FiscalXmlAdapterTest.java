@@ -79,8 +79,7 @@ class FiscalXmlAdapterTest {
 
     @Test
     void providerPolicyOnlyEmitsTrustedValueUsingVerifiedFieldAndDeduplicates() {
-        // The literal below is intentionally a test label, not an assertion
-        // about the still-to-be-pinned Annex 26 spelling.
+        // Verify generic policy mechanics independently of the sourced label.
         var name="Fixture Provider";
         var policy=new ProviderRucPolicy(Optional.of(name),Optional.of(TAX_ID),true);
         var fields=policy.fields(List.of(new AdditionalField("Note",ESCAPED),new AdditionalField(name,TAX_ID),
@@ -95,6 +94,25 @@ class FiscalXmlAdapterTest {
         assertEquals(INVALID_WIRE_DATA,assertThrows(FiscalXmlFailure.class,()->
                 new ProviderRucPolicy(Optional.of(name),Optional.empty(),false).fields(
                         List.of(new AdditionalField(name,TAX_ID)))).kind());
+    }
+
+    @Test
+    void currentAnnex26UsesExactTrustedProviderFieldFromClasspathPin() throws Exception {
+        var official=LocalSchemaRegistry.fromClasspath().providerFieldName();
+        assertEquals(Optional.of("RUC Proveedor"),official);
+        var policy=new ProviderRucPolicy(official,Optional.of(TAX_ID),true);
+        var document=accepted(INVOICE);
+        var bytes=new FiscalXmlSerializer(policy).serialize(document,wireFixture(INVOICE));
+        var fields=parse(bytes).getElementsByTagName("campoAdicional");
+        var labels=new ArrayList<String>();
+        for(int i=0;i<fields.getLength();i++){
+            var field=(Element)fields.item(i);labels.add(field.getAttribute("nombre"));
+            if(field.getAttribute("nombre").equals("RUC Proveedor"))assertEquals(TAX_ID,field.getTextContent());
+        }
+        assertEquals(1,labels.stream().filter("RUC Proveedor"::equals).count());
+        assertFalse(labels.contains("RUCProveedorSistema"));
+        assertEquals(INVALID_WIRE_DATA,assertThrows(FiscalXmlFailure.class,()->policy.fields(
+                List.of(new AdditionalField("ruc proveedor","0100000000002")))).kind());
     }
 
     @Test
