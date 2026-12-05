@@ -1,6 +1,9 @@
 package com.astudillo.billing.certificate.application;
 
 import com.astudillo.billing.certificate.domain.*;
+import com.astudillo.billing.audit.application.AuditService;
+import com.astudillo.billing.audit.domain.AuditEvent.*;
+import com.astudillo.billing.shared.application.TransactionRunner;
 import com.astudillo.billing.issuer.application.IssuerRepository;
 import com.astudillo.billing.shared.application.UseCaseFailure;
 import com.astudillo.billing.tenant.application.CallerContext;
@@ -15,8 +18,11 @@ public class CertificateService {
     private final IssuerRepository issuers;
     private final CertificateProtector protector;
 
-    public CertificateService(CertificateRepository repository, IssuerRepository issuers, CertificateProtector protector) {
-        this.repository = repository; this.issuers = issuers; this.protector = protector;
+    private final TransactionRunner tx;
+    private final AuditService audit;
+    public CertificateService(CertificateRepository repository, IssuerRepository issuers, CertificateProtector protector,
+                              TransactionRunner tx,AuditService audit) {
+        this.repository=repository;this.issuers=issuers;this.protector=protector;this.tx=tx;this.audit=audit;
     }
 
     public Uni<Void> requireIssuer(CallerContext caller, UUID issuer) {
@@ -30,7 +36,12 @@ public class CertificateService {
     public Uni<CertificateMetadata> upload(CallerContext caller, UUID issuer, byte[] archive, char[] password) {
         return requireIssuer(caller, issuer).chain(ignored ->
             protector.protect(caller.tenantId(), issuer, UUID.randomUUID(), archive, password))
-            .chain(repository::replace).eventually(() -> { Arrays.fill(archive,(byte)0); Arrays.fill(password,'\0'); });
+            .chain(protectedValue->tx.inTransaction(()->repository.replaceAndReport(protectedValue).chain(replaced->{
+                Uni<Void> entries=Uni.createFrom().voidItem();
+                for(UUID id:replaced.deactivated())entries=entries.chain(()->audit.recorded(caller,Action.CERTIFICATE_DEACTIVATED,ResourceType.CERTIFICATE,id));
+                return entries.chain(()->audit.recorded(caller,Action.CERTIFICATE_ACTIVATED,ResourceType.CERTIFICATE,replaced.active().id()))
+                        .replaceWith(replaced.active());
+            }))).eventually(() -> { Arrays.fill(archive,(byte)0); Arrays.fill(password,'\0'); });
     }
 
     public Uni<List<CertificateMetadata>> list(CallerContext caller, UUID issuer) {
@@ -43,8 +54,11 @@ public class CertificateService {
     }
 
     public Uni<Void> deactivate(CallerContext caller, UUID issuer, UUID id) {
-        return requireIssuer(caller, issuer).chain(ignored -> repository.deactivate(caller.tenantId(), issuer, id))
-                .map(found -> { if (!found) throw notFound(); return null; });
+        return requireIssuer(caller, issuer).chain(ignored -> tx.inTransaction(()->repository.deactivateAndReport(caller.tenantId(),issuer,id)
+                .chain(result->{
+                    if(!result.found())throw notFound();
+                    return result.changed()?audit.recorded(caller,Action.CERTIFICATE_DEACTIVATED,ResourceType.CERTIFICATE,id):Uni.createFrom().voidItem();
+                })));
     }
 
     /** Reparse and check validity at signing time; never fall back to historical versions. */

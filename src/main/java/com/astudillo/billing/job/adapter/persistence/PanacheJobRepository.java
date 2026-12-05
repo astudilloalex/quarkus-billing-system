@@ -5,6 +5,7 @@ import com.astudillo.billing.job.application.JobClaimHook;
 import com.astudillo.billing.job.application.JobTerminalFailureHook;
 import com.astudillo.billing.job.domain.*;
 import com.astudillo.billing.shared.application.UseCaseFailure;
+import com.astudillo.billing.shared.adapter.observability.CorrelationContext;
 import io.quarkus.hibernate.reactive.panache.*;
 import io.smallrye.mutiny.Uni;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -24,8 +25,8 @@ public class PanacheJobRepository implements JobRepository,PanacheRepositoryBase
     private static final String ENQUEUE="""
         WITH inserted AS (
             INSERT INTO billing.billing_jobs AS existing
-                (id,tenant_id,document_id,kind,business_key,status,due_at)
-            SELECT :id,:tenant,:document,:kind,:key,'QUEUED',:due
+                (id,tenant_id,document_id,kind,business_key,status,due_at,correlation_id)
+            SELECT :id,:tenant,:document,:kind,:key,'QUEUED',:due,:correlation
             FROM billing.fiscal_documents WHERE tenant_id=:tenant AND id=:document
             ON CONFLICT (tenant_id,kind,business_key) WHERE status IN ('QUEUED','CLAIMED')
             DO UPDATE SET due_at=existing.due_at WHERE existing.document_id=EXCLUDED.document_id
@@ -53,7 +54,7 @@ public class PanacheJobRepository implements JobRepository,PanacheRepositoryBase
             if(session.currentTransaction()==null) return Uni.createFrom().failure(new IllegalStateException("Caller transaction required for enqueue."));
             return session.createNativeQuery(ENQUEUE,UUID.class).setParameter("id",UUID.randomUUID())
                 .setParameter("tenant",tenant).setParameter("document",document)
-                .setParameter("kind",kind.name()).setParameter("key",key).setParameter("due",due)
+                .setParameter("kind",kind.name()).setParameter("key",key).setParameter("due",due).setParameter("correlation",CorrelationContext.current())
                 .getSingleResultOrNull().map(id -> {
                     if(id==null) throw new UseCaseFailure(UseCaseFailure.Kind.CONFLICT,"JOB_REFERENCE_CONFLICT",
                         "The scoped job reference is not available.");

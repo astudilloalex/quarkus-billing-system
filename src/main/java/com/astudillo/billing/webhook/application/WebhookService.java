@@ -1,6 +1,8 @@
 package com.astudillo.billing.webhook.application;
 
 import com.astudillo.billing.issuer.application.IssuerRepository;
+import com.astudillo.billing.audit.application.AuditService;
+import com.astudillo.billing.audit.domain.AuditEvent.*;
 import com.astudillo.billing.shared.application.*;
 import com.astudillo.billing.tenant.application.CallerContext;
 import com.astudillo.billing.webhook.domain.*;
@@ -25,10 +27,11 @@ public class WebhookService {
     private final IssuerRepository issuers;
     private final TransactionRunner tx;
     private final Clock clock;
+    private final AuditService audit;
     public WebhookService(WebhookSubscriptionRepository subscriptions,WebhookDeliveryRepository deliveries,WebhookDestinationPolicy destinations,
-            WebhookSecrets secrets,IssuerRepository issuers,TransactionRunner tx,Clock clock){
+            WebhookSecrets secrets,IssuerRepository issuers,TransactionRunner tx,Clock clock,AuditService audit){
         this.subscriptions=subscriptions;this.deliveries=deliveries;this.destinations=destinations;this.secrets=secrets;
-        this.issuers=issuers;this.tx=tx;this.clock=clock;
+        this.issuers=issuers;this.tx=tx;this.clock=clock;this.audit=audit;
     }
     public Uni<Created> create(CallerContext caller,Create input){
         require(caller);
@@ -42,7 +45,8 @@ public class WebhookService {
         return tx.inTransaction(()->issuer(tenant,input.issuerId()).chain(()->{
             var issued=secrets.issue(tenant,id);
             var meta=new WebhookSubscription.Metadata(id,tenant,name,url,types,input.issuerId(),true,now,now);
-            return subscriptions.insert(new WebhookSubscription(meta,issued.encrypted())).map(value->new Created(value.metadata(),issued.secret()));
+            return subscriptions.insert(new WebhookSubscription(meta,issued.encrypted()))
+                    .chain(value->audit.recorded(caller,Action.WEBHOOK_CREATED,ResourceType.WEBHOOK,id).replaceWith(new Created(value.metadata(),issued.secret())));
         }));
     }
     public Uni<WebhookSubscription.Metadata> get(CallerContext caller,UUID id){
@@ -63,7 +67,8 @@ public class WebhookService {
             if(types.equals(m.eventTypes())&&Objects.equals(issuer,m.issuerId())&&enabled==m.enabled())return Uni.createFrom().item(m);
             return issuer(caller.tenantId(),issuer).chain(()->subscriptions.update(new WebhookSubscription(
                     new WebhookSubscription.Metadata(id,m.tenantId(),m.name(),m.url(),types,issuer,enabled,m.createdAt(),now()),old.secret())))
-                    .map(WebhookSubscription::metadata);
+                    .chain(updated->audit.recorded(caller,m.enabled()&&!enabled?Action.WEBHOOK_DISABLED:Action.WEBHOOK_UPDATED,
+                            ResourceType.WEBHOOK,id).replaceWith(updated.metadata()));
         }));
     }
     public Uni<Void> disable(CallerContext caller,UUID id){
@@ -75,7 +80,8 @@ public class WebhookService {
             var old=found.orElseThrow(WebhookService::notFound);var m=old.metadata();
             var issued=secrets.issue(m.tenantId(),id);
             var changed=new WebhookSubscription.Metadata(id,m.tenantId(),m.name(),m.url(),m.eventTypes(),m.issuerId(),m.enabled(),m.createdAt(),now());
-            return subscriptions.update(new WebhookSubscription(changed,issued.encrypted())).map(value->new Created(value.metadata(),issued.secret()));
+            return subscriptions.update(new WebhookSubscription(changed,issued.encrypted()))
+                    .chain(value->audit.recorded(caller,Action.WEBHOOK_SECRET_ROTATED,ResourceType.WEBHOOK,id).replaceWith(new Created(value.metadata(),issued.secret())));
         }));
     }
     public Uni<KeysetPage<WebhookDelivery.Summary>> deliveries(CallerContext caller,UUID subscription,UUID after,int limit){

@@ -13,6 +13,7 @@ public class JobEntity {
     @Column(name="document_id",updatable=false) public UUID documentId;
     @Enumerated(EnumType.STRING) @Column(updatable=false) public JobKind kind;
     @Column(name="business_key",updatable=false) public String businessKey;
+    @Column(name="correlation_id",updatable=false) public UUID correlationId;
     @Enumerated(EnumType.STRING) public JobStatus status;
     @Column(name="attempt_count") public int attemptCount;
     @Column(name="failure_count") public int failureCount;
@@ -22,6 +23,6 @@ public class JobEntity {
     @Enumerated(EnumType.STRING) @Column(name="last_failure") public FailureCategory lastFailure;
 
     BillingJob toDomain() {
-        return new BillingJob(id,tenantId,documentId,kind,businessKey,status,attemptCount,failureCount,dueAt,claimToken,leaseUntil,lastFailure);
+        return new BillingJob(id,tenantId,documentId,kind,businessKey,status,attemptCount,failureCount,dueAt,claimToken,leaseUntil,lastFailure,correlationId);
     }
 }
