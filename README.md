@@ -373,8 +373,12 @@ terminal job does not prohibit a later lookup for the same key.
 A scheduler tick claims only kinds with registered handlers, at most one
 configured batch, using PostgreSQL `FOR UPDATE SKIP LOCKED`. The lease commits
 before the reactive handler runs; the scheduler skips overlapping ticks
-within a replica, and row locking separates replicas. Completion, deferral
-and failure require the tenant, job ID, token and an unexpired lease.
+within a replica, and row locking separates replicas. Starting work requires
+the tenant, job ID, token and an unexpired lease. Completion, deferral and
+failure are token-fenced updates; expiry alone does not discard an already
+finished result. If finalization wins before a reclaim, the job is settled.
+If reclaim wins, its new token prevents the previous worker's update. The
+scheduler reports both skipped claims and lost finalizations explicitly.
 Expired claims can be reclaimed with a new token. Claim count includes
 recovery and polls; technical failure count alone consumes retry budget.
 Deferred polls do not count as failures. Technical failure retries use
@@ -398,5 +402,7 @@ marker and review/reconciliation decisions are workflow responsibilities.
 
 Run `./gradlew test --tests '*DocumentRepositoryTest' --console=plain` for
 actual concurrent claims, deterministic expiry/recovery and stale tokens,
-retry and exhaustion, enqueue rollback/coalescence, and a fake worker that
-verifies the committed lease from an independent database session.
+retry and exhaustion, enqueue rollback/coalescence, a fake worker that
+verifies the committed lease from an independent database session, a
+61-second successful execution on a 60-second lease, and a competing worker
+that reclaims and finalizes before the old worker returns.

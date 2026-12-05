@@ -230,12 +230,15 @@ class DocumentRepositoryTest {
         var old=claim(AUTHORIZATION_LOOKUP,now,1).getFirst();
         assertEquals(id,old.id());
         var recoveryTime=now.plusSeconds(31);
-        assertFalse(VertxContextSupport.subscribeAndAwait(()->jobs.complete(old,recoveryTime)));
+        // A crashed process does not finalize. The expired token cannot start new work.
+        assertFalse(VertxContextSupport.subscribeAndAwait(()->jobs.isCurrentClaim(old,recoveryTime)));
         var current=claim(AUTHORIZATION_LOOKUP,recoveryTime,1).getFirst();
         assertEquals(old.id(),current.id());assertNotEquals(old.claimToken(),current.claimToken());
         assertEquals(2,current.attemptCount());
         assertFalse(VertxContextSupport.subscribeAndAwait(()->jobs.complete(old,recoveryTime)));
         assertFalse(VertxContextSupport.subscribeAndAwait(()->jobs.defer(old,recoveryTime,recoveryTime.plusSeconds(5))));
+        assertFalse(VertxContextSupport.subscribeAndAwait(()->jobs.fail(old,recoveryTime,FailureCategory.TRANSPORT,true,
+            new RetryPolicy(2,Duration.ofSeconds(5),Duration.ofSeconds(30)))));
         var poll= recoveryTime.plusSeconds(20);
         assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.defer(current,recoveryTime,poll)));
         assertEquals(0,job(id).failureCount());
@@ -306,6 +309,111 @@ class DocumentRepositoryTest {
         VertxContextSupport.subscribeAndAwait(()->runner.runBatch(List.of(fake)));
         assertNull(handlerFailure.get(),()->"Fake handler failed: "+handlerFailure.get());
         assertEquals(id,observed.get());assertEquals(JobStatus.COMPLETED,job(id).status());
+    }
+
+    @Test
+    void slowSuccessfulHandlerIsCompletedExactlyOnceWithoutReclaim() throws Throwable {
+        var time=new ControlledClock(Instant.parse("1989-01-01T00:00:00Z"));
+        var slowRunner=runnerWithClock(time);
+        UUID id=enqueue(ISSUANCE,"slow-"+UUID.randomUUID(),time.instant());
+        var executions=new java.util.concurrent.atomic.AtomicInteger();
+        var handler=new JobHandler() {
+            @Override public JobKind kind() {return ISSUANCE;}
+            @Override public Uni<Result> handle(BillingJob claim) {
+                executions.incrementAndGet();
+                time.advance(Duration.ofSeconds(61));
+                return Uni.createFrom().item(new Completed());
+            }
+        };
+        var first=VertxContextSupport.subscribeAndAwait(()->slowRunner.runBatch(List.of(handler)));
+        var second=VertxContextSupport.subscribeAndAwait(()->slowRunner.runBatch(List.of(handler)));
+        var stored=job(id);
+        assertEquals("COMPLETED/1/0/1",stored.status()+"/"+stored.attemptCount()+"/"+stored.failureCount()+"/"+executions.get());
+        assertEquals(new JobRunner.BatchResult(1,1,0,0),first);
+        assertEquals(new JobRunner.BatchResult(0,0,0,0),second);
+    }
+
+    @Test
+    void competingWorkerReclaimsAndFinalizesBeforeOriginalWorkerReturns() throws Throwable {
+        var time=new ControlledClock(Instant.parse("1988-01-01T00:00:00Z"));
+        var original=runnerWithClock(time);
+        var competitor=runnerWithClock(time);
+        UUID id=enqueue(ISSUANCE,"competing-"+UUID.randomUUID(),time.instant());
+        var oldToken=new AtomicReference<UUID>();
+        var newToken=new AtomicReference<UUID>();
+        var winnerResult=new AtomicReference<JobRunner.BatchResult>();
+        var handlerFailure=new AtomicReference<Throwable>();
+        var winningHandler=new JobHandler() {
+            @Override public JobKind kind() {return ISSUANCE;}
+            @Override public Uni<Result> handle(BillingJob claim) {
+                assertEquals(id,claim.id());
+                newToken.set(claim.claimToken());
+                return Uni.createFrom().item(new Completed());
+            }
+        };
+        var originalHandler=new JobHandler() {
+            @Override public JobKind kind() {return ISSUANCE;}
+            @Override public Uni<Result> handle(BillingJob claim) {
+                assertEquals(id,claim.id());
+                oldToken.set(claim.claimToken());
+                time.advance(Duration.ofSeconds(61));
+                var context=io.vertx.core.Vertx.currentContext();
+                // The competing scheduler gets its own Vert.x context and database session.
+                return Uni.createFrom().completionStage(CompletableFuture.supplyAsync(()->{
+                    try {return VertxContextSupport.subscribeAndAwait(()->competitor.runBatch(List.of(winningHandler)));}
+                    catch(Throwable t) {throw new CompletionException(t);}
+                })).emitOn(task->context.runOnContext(ignored->task.run()))
+                    .map(result -> {
+                        winnerResult.set(result);
+                        return (Result)new Completed();
+                    }).onFailure().invoke(handlerFailure::set);
+            }
+        };
+        var result=VertxContextSupport.subscribeAndAwait(()->original.runBatch(List.of(originalHandler)));
+        assertNull(handlerFailure.get(),()->"Competing worker failed: "+handlerFailure.get());
+        assertNotNull(oldToken.get());assertNotNull(newToken.get());
+        assertNotEquals(oldToken.get(),newToken.get());
+        assertEquals(new JobRunner.BatchResult(1,1,0,0),winnerResult.get());
+        assertEquals(new JobRunner.BatchResult(1,0,0,1),result);
+        var stored=job(id);
+        assertEquals(JobStatus.COMPLETED,stored.status());
+        assertEquals(2,stored.attemptCount());assertEquals(0,stored.failureCount());
+        assertEquals(new JobRunner.BatchResult(0,0,0,0),
+            VertxContextSupport.subscribeAndAwait(()->competitor.runBatch(List.of(winningHandler))));
+    }
+
+    @Test
+    void lateDeferralAndFailureArePersistedOnlyForUnreplacedToken() throws Throwable {
+        Instant now=Instant.parse("1987-01-01T00:00:00Z");
+        UUID id=enqueue(AUTHORIZATION_LOOKUP,"late-"+UUID.randomUUID(),now);
+        var deferred=claim(AUTHORIZATION_LOOKUP,now,1).getFirst();
+        Instant late=now.plusSeconds(31);
+        var poll=late.plusSeconds(10);
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.defer(deferred,late,poll)));
+        assertEquals(JobStatus.QUEUED,job(id).status());
+        assertEquals(poll,job(id).dueAt());
+        assertEquals(0,job(id).failureCount());
+        var failed=claim(AUTHORIZATION_LOOKUP,poll,1).getFirst();
+        var failedAt=poll.plusSeconds(31);
+        var retry=new RetryPolicy(1,Duration.ofSeconds(5),Duration.ofSeconds(30));
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.fail(failed,failedAt,FailureCategory.TRANSPORT,true,retry)));
+        assertEquals(JobStatus.EXHAUSTED,job(id).status());
+        assertEquals(1,job(id).failureCount());
+    }
+
+    private JobRunner runnerWithClock(Clock clock) {
+        return new JobRunner(jobs,clock,1,Duration.ofSeconds(60),5,Duration.ofSeconds(5),Duration.ofMinutes(5));
+    }
+
+    private static final class ControlledClock extends Clock {
+        private final AtomicReference<Instant> time;
+        private final ZoneId zone;
+        ControlledClock(Instant start) {this(new AtomicReference<>(start),ZoneOffset.UTC);}
+        private ControlledClock(AtomicReference<Instant> time,ZoneId zone) {this.time=time;this.zone=zone;}
+        @Override public ZoneId getZone() {return zone;}
+        @Override public Clock withZone(ZoneId zone) {return new ControlledClock(time,zone);}
+        @Override public Instant instant() {return time.get();}
+        void advance(Duration duration) {time.updateAndGet(t -> t.plus(duration));}
     }
 
     UUID enqueue(JobKind kind,String businessKey,Instant due) throws Throwable {

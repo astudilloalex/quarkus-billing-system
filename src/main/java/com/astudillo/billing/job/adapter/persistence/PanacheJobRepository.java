@@ -34,7 +34,8 @@ public class PanacheJobRepository implements JobRepository,PanacheRepositoryBase
             FROM candidates c WHERE j.id=c.id RETURNING j.id
         ) SELECT id FROM claimed
         """;
-    private static final String CURRENT="tenantId = :tenant and id = :id and status = :claimed and claimToken = :token and leaseUntil > :now";
+    private static final String OWNED="tenantId = :tenant and id = :id and status = :claimed and claimToken = :token";
+    private static final String CURRENT=OWNED+" and leaseUntil > :now";
 
     @Override public Uni<UUID> enqueue(UUID tenant,UUID document,JobKind kind,String key,Instant due) {
         if(key==null || key.isBlank() || key.length()>150) return Uni.createFrom().failure(new IllegalArgumentException("Invalid job business key."));
@@ -70,39 +71,45 @@ public class PanacheJobRepository implements JobRepository,PanacheRepositoryBase
     }
 
     @Override public Uni<Boolean> isCurrentClaim(BillingJob job,Instant now) {
-        return Panache.withSession(() -> count(CURRENT,currentParameters(job,now)).map(n -> n==1));
+        var parameters=ownershipParameters(job);
+        parameters.put("now",now);
+        return Panache.withSession(() -> count(CURRENT,parameters).map(n -> n==1));
     }
 
     @Override public Uni<Boolean> complete(BillingJob claim,Instant now) {
-        return change(claim,now,JobStatus.COMPLETED,claim.dueAt(),claim.failureCount(),claim.lastFailure());
+        return change(claim,JobStatus.COMPLETED,claim.dueAt(),claim.failureCount(),claim.lastFailure());
     }
 
     @Override public Uni<Boolean> defer(BillingJob claim,Instant now,Instant nextDue) {
         if(nextDue.isBefore(now)) return Uni.createFrom().failure(new IllegalArgumentException("Deferred due time precedes current time."));
-        return change(claim,now,JobStatus.QUEUED,nextDue,claim.failureCount(),claim.lastFailure());
+        return change(claim,JobStatus.QUEUED,nextDue,claim.failureCount(),claim.lastFailure());
     }
 
     @Override public Uni<Boolean> fail(BillingJob claim,Instant now,FailureCategory category,boolean retryable,RetryPolicy retry) {
         int failures=claim.failureCount()+1;
         JobStatus status=!retryable?JobStatus.FAILED:failures>=retry.maxFailures()?JobStatus.EXHAUSTED:JobStatus.QUEUED;
         Instant due=status==JobStatus.QUEUED?now.plus(retry.backoff(failures)):claim.dueAt();
-        return change(claim,now,status,due,failures,Objects.requireNonNull(category));
+        return change(claim,status,due,failures,Objects.requireNonNull(category));
     }
 
-    private Uni<Boolean> change(BillingJob job,Instant now,JobStatus status,Instant due,int failures,FailureCategory category) {
+    private Uni<Boolean> change(BillingJob job,JobStatus status,Instant due,int failures,FailureCategory category) {
         if(job.claimToken()==null) return Uni.createFrom().item(false);
-        var params=currentParameters(job,now);
+        // Expiry permits another worker to reclaim; it does not discard a finished
+        // result if the token is still the owner. Reclaim and finalization are
+        // competing row updates. Once reclaim replaces the token, this update
+        // affects zero rows even if that worker has already finalized the job.
+        var params=ownershipParameters(job);
         params.put("status",status);params.put("due",due);params.put("failures",failures);params.put("category",category);
         return Panache.withTransaction(() -> update("""
             status = :status, dueAt = :due, failureCount = :failures, lastFailure = :category,
             claimToken = null, leaseUntil = null where
-            """+CURRENT,params).map(rows -> rows==1));
+            """+OWNED,params).map(rows -> rows==1));
     }
 
-    private static Map<String,Object> currentParameters(BillingJob job,Instant now) {
+    private static Map<String,Object> ownershipParameters(BillingJob job) {
         var parameters=new HashMap<String,Object>();
         parameters.put("tenant",job.tenantId());parameters.put("id",job.id());parameters.put("claimed",JobStatus.CLAIMED);
-        parameters.put("token",job.claimToken());parameters.put("now",now);
+        parameters.put("token",job.claimToken());
         return parameters;
     }
 }
