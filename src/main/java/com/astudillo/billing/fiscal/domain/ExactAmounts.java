@@ -74,22 +74,42 @@ public final class ExactAmounts {
         if(inputs==null || inputs.isEmpty()) throw error(field,"At least one tax classification is required.");
         if(inputs.size()!=1) throw error(field,"Only one VAT classification per line or debit base is supported.");
         TaxInput input=inputs.getFirst();var rate=input.definition();String path=field+"[0]";
-        if(rate==null || !"2".equals(rate.familyCode())) throw error(path+".taxCode","This tax family requires an unsupported calculation rule.");
-        BigDecimal expectedRate=rate.percentage();
-        if(expectedRate==null) {
-            if(!Set.of("EXEMPT","OUT_OF_SCOPE").contains(rate.classification()))
-                throw error(path+".rateCode","A variable or undefined rate requires a supported rule.");
-            // No positive tax is calculated for exempt and outside-scope classifications; classification is retained.
-            expectedRate=BigDecimal.ZERO;
-        }
+        BigDecimal expectedRate=vatRate(rate,path);
         return List.of(calculateTax(rate,expectedRate,base,input.rate(),input.taxableBase(),input.amount(),path));
     }
 
-    public static WithheldTotals withholding(List<WithholdingInput> inputs) {
-        if(inputs==null || inputs.isEmpty()) throw error("withholdings","At least one withholding is required.");
+    /** Aggregate supporting-document VAT groups: each base counted once, total bases equal subtotal. */
+    public static List<TaxSummary> supportingTaxes(List<TaxInput> inputs,BigDecimal subtotal,String field){
+        if(inputs==null||inputs.isEmpty())throw error(field+".taxes","At least one source tax classification is required.");
+        var results=new ArrayList<TaxSummary>();var seen=new HashSet<Key>();BigDecimal bases=ZERO;
+        for(int i=0;i<inputs.size();i++){
+            var input=inputs.get(i);var rate=input.definition();String path=field+".taxes["+i+"]";
+            var expected=vatRate(rate,path);
+            if(!seen.add(new Key(rate.familyCode(),rate.rateCode())))throw error(path+".rateCode","Duplicate source tax classification.");
+            var base=money(input.taxableBase(),path+".taxableBase");
+            results.add(calculateTax(rate,expected,base,input.rate(),base,input.amount(),path));bases=bases.add(base);
+        }
+        if(bases.compareTo(subtotal)!=0)throw error(field+".subtotal","Source tax bases must reconcile to the subtotal.");
+        return List.copyOf(results);
+    }
+
+    private static BigDecimal vatRate(Rate rate,String path){
+        if(rate==null||!"2".equals(rate.familyCode()))throw error(path+".taxCode","This tax family requires an unsupported calculation rule.");
+        var expected=rate.percentage();
+        if(expected==null){
+            if(!Set.of("EXEMPT","OUT_OF_SCOPE").contains(rate.classification()))
+                throw error(path+".rateCode","A variable or undefined rate requires a supported rule.");
+            expected=BigDecimal.ZERO;
+        }
+        return expected;
+    }
+
+    public static WithheldTotals withholding(List<WithholdingInput> inputs) {return withholding(inputs,"withholdings");}
+    public static WithheldTotals withholding(List<WithholdingInput> inputs,String field) {
+        if(inputs==null || inputs.isEmpty()) throw error(field,"At least one withholding is required.");
         var results=new ArrayList<TaxSummary>();BigDecimal total=ZERO;
         for(int i=0;i<inputs.size();i++) {
-            var in=inputs.get(i);String path="withholdings["+i+"]";
+            var in=inputs.get(i);String path=field+"["+i+"]";
             if(in.definition()==null || in.definition().percentage()==null)
                 throw error(path+".withholdingCode","A documented fixed rate is required.");
             BigDecimal base=money(in.taxableBase(),path+".taxableBase");

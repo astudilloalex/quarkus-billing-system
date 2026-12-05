@@ -12,6 +12,7 @@ import com.astudillo.billing.issuer.application.IssuerRepository;
 import com.astudillo.billing.invoice.adapter.xml.InvoiceWireMapper;
 import com.astudillo.billing.creditnote.adapter.xml.CreditNoteWireMapper;
 import com.astudillo.billing.debitnote.adapter.xml.DebitNoteWireMapper;
+import com.astudillo.billing.withholding.adapter.xml.WithholdingWireMapper;
 import com.astudillo.billing.signature.application.FiscalSigner;
 import com.astudillo.billing.xml.application.FiscalXml;
 import com.astudillo.billing.xml.adapter.UnvalidatedWireFixture;
@@ -95,6 +96,7 @@ class IssuanceWorkflowTest {
     @Inject InvoiceWireMapper invoiceMapper;
     @Inject CreditNoteWireMapper creditMapper;
     @Inject DebitNoteWireMapper debitMapper;
+    @Inject WithholdingWireMapper withholdingMapper;
     @Inject Instance<FiscalWireMapper> wireMappers;
     @Inject FiscalSigner fiscalSigner;
     @Inject IssuancePreparation realPreparation;
@@ -952,6 +954,78 @@ class IssuanceWorkflowTest {
         assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.DEBIT_NOTE,SriEnvironment.TEST))));
         given().accept("application/json").get("/q/openapi").then().statusCode(200)
                 .body("paths.'/api/v1/debit-notes'.post.requestBody.content.'application/json'.example.reasons[0].description",equalTo("Charge adjustment A"));
+    }
+
+    @Test void withholdingGroupsSourceTaxesWithholdingRowsAndPaymentsWithoutDuplicatingTotals()throws Throwable{
+        String route="/api/v1/withholding-certificates",token=OidcTokens.token(tenant,"billing-writer","valid");
+        var body=invoiceFixture("withholding-domestic.json");String key="withholding-"+UUID.randomUUID();
+        var accepted=postFiscalDocument(token,key,body,route);
+        assertEquals(DocumentType.WITHHOLDING_CERTIFICATE,accepted.identity().series().documentType());
+        assertEquals("07",accepted.identity().accessKey().substring(8,10));
+        assertEquals(new BigDecimal("15.60"),accepted.snapshot().fiscalData().get("totalWithheld"));
+        var xml=xmlDocument(UnvalidatedWireFixture.serialize(accepted,withholdingMapper));
+        assertEquals("comprobanteRetencion",xml.getDocumentElement().getTagName());assertEquals("2.0.0",xml.getDocumentElement().getAttribute("version"));
+        assertEquals("02/2025",xmlText(xml,"periodoFiscal"));assertEquals("NO",xmlText(xml,"parteRel"));
+        assertEquals("04",xmlText(xml,"tipoIdentificacionSujetoRetenido"));assertEquals(0,xml.getElementsByTagName("tipoSujetoRetenido").getLength());
+        var sources=xml.getElementsByTagName("docSustento");assertEquals(2,sources.getLength());
+        var first=(org.w3c.dom.Element)sources.item(0);var second=(org.w3c.dom.Element)sources.item(1);
+        assertEquals("01",elementText(first,"codSustento"));assertEquals("02",elementText(second,"codSustento"));
+        assertEquals("01",elementText(second,"codDocSustento"));assertEquals("001002000000321",elementText(first,"numDocSustento"));
+        assertEquals("100.00",elementText(first,"totalSinImpuestos"));assertEquals("115.00",elementText(first,"importeTotal"));
+        assertEquals("50.00",elementText(second,"totalSinImpuestos"));assertEquals("57.50",elementText(second,"importeTotal"));
+        assertEquals(1,first.getElementsByTagName("impuestoDocSustento").getLength());
+        assertEquals(2,first.getElementsByTagName("retencion").getLength());assertEquals(1,second.getElementsByTagName("retencion").getLength());
+        assertEquals("15.00",elementText(first,"valorImpuesto"));assertEquals("7.50",elementText(second,"valorImpuesto"));
+        assertEquals("1.80",first.getElementsByTagName("valorRetenido").item(0).getTextContent());
+        assertEquals("6.30",first.getElementsByTagName("valorRetenido").item(1).getTextContent());
+        assertEquals(1,first.getElementsByTagName("pago").getLength());assertEquals(1,second.getElementsByTagName("pago").getLength());
+        assertEquals("115.00",elementText((org.w3c.dom.Element)first.getElementsByTagName("pago").item(0),"total"));
+        assertEquals("57.50",elementText((org.w3c.dom.Element)second.getElementsByTagName("pago").item(0),"total"));
+        assertEquals(accepted.identity().id(),postFiscalDocument(token,key,body,route).identity().id());
+        runMappedDocument(accepted,withholdingMapper);assertEquals(RECEIVED,document(accepted).state());
+        String record=authorizationRecord("AUTORIZADO",accepted,artifact(accepted,SIGNED_XML));
+        sri.lookupResponse.set(queried->authorizationReply(queried,record));runLookup(accepted,DEFAULT_LOOKUP,5);
+        assertEquals(AUTHORIZED,document(accepted).state());assertEquals(1,authorizedArtifactCount(accepted));
+        assertEquals(1,countJobs(accepted.identity().id(),ISSUANCE));assertEquals(1,sri.receptions.get());
+
+        var foreign=postFiscalDocument(token,"foreign-id-withholding-"+UUID.randomUUID(),invoiceFixture("withholding-foreign-id.json"),route);
+        var foreignXml=xmlDocument(UnvalidatedWireFixture.serialize(foreign,withholdingMapper));
+        assertEquals("08",xmlText(foreignXml,"tipoIdentificacionSujetoRetenido"));assertEquals("02",xmlText(foreignXml,"tipoSujetoRetenido"));
+        assertEquals("EXT000001",xmlText(foreignXml,"identificacionSujetoRetenido"));
+        assertEquals(1,foreignXml.getElementsByTagName("docSustento").getLength());assertEquals("01",xmlText(foreignXml,"pagoLocExt"));
+        runMappedDocument(foreign,withholdingMapper);assertEquals(RECEIVED,document(foreign).state());
+        assertEquals(2,sri.receptions.get());assertEquals(2,countTenantDocuments());
+    }
+
+    @Test void withholdingRejectsUnknownRatesDuplicateSourcesAndUnsupportedConditionalProfiles()throws Throwable{
+        String route="/api/v1/withholding-certificates",token=OidcTokens.token(tenant,"billing-writer","valid");
+        var body=invoiceFixture("withholding-domestic.json");
+        var unknown=body.deepCopy();((ObjectNode)unknown.path("supportingDocuments").get(0).path("withholdings").get(0)).put("withholdingCode","9999");
+        assertFiscalError(token,unknown,422,"supportingDocuments[0].withholdings[0].withholdingCode",route);
+        var amount=body.deepCopy();((ObjectNode)amount.path("supportingDocuments").get(0).path("withholdings").get(0)).put("amount",new BigDecimal("1.81"));
+        assertFiscalError(token,amount,422,"supportingDocuments[0].withholdings[0].amount",route);
+        var duplicate=body.deepCopy();((ObjectNode)duplicate.path("supportingDocuments").get(1)).put("number","001-002-000000321");
+        assertFiscalError(token,duplicate,422,"supportingDocuments[1].number",route);
+        var missing=body.deepCopy();((ObjectNode)missing.path("supportingDocuments").get(0)).remove("supportCode");
+        assertFiscalError(token,missing,422,"supportingDocuments[0].supportCode",route);
+        var unsupported=body.deepCopy();((ObjectNode)unsupported.path("supportingDocuments").get(0)).put("paymentLocationCode","02");
+        assertFiscalError(token,unsupported,422,"supportingDocuments[0].paymentLocationCode",route);
+        var dividend=body.deepCopy();((ObjectNode)dividend.path("supportingDocuments").get(0)).put("supportCode","10");
+        assertFiscalError(token,dividend,422,"supportingDocuments[0].supportCode",route);
+        var foreign=invoiceFixture("withholding-foreign-id.json");((ObjectNode)foreign.path("withheldParty")).remove("subjectTypeCode");
+        assertFiscalError(token,foreign,422,"withheldParty.subjectTypeCode",route);
+        var domestic=body.deepCopy();((ObjectNode)domestic.path("withheldParty")).put("subjectTypeCode","01");
+        assertFiscalError(token,domestic,422,"withheldParty.subjectTypeCode",route);
+        var total=body.deepCopy();((ObjectNode)total.path("supportingDocuments").get(0)).put("total",new BigDecimal("115.01"));
+        assertFiscalError(token,total,422,"supportingDocuments[0].total",route);
+        var base=body.deepCopy();((ObjectNode)base.path("supportingDocuments").get(0).path("withholdings").get(1))
+                .put("taxableBase",new BigDecimal("10.00")).put("amount",new BigDecimal("7.00"));
+        assertFiscalError(token,base,422,"supportingDocuments[0].withholdings",route);
+        assertEquals(0,countTenantDocuments());assertEquals(0,countTenantJobs());assertEquals(0,countTenantRows("billing.issuance_keys"));
+        var site=VertxContextSupport.subscribeAndAwait(()->locations.resolvePoint(tenant,point)).orElseThrow();
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.WITHHOLDING_CERTIFICATE,SriEnvironment.TEST))));
+        given().accept("application/json").get("/q/openapi").then().statusCode(200)
+                .body("paths.'/api/v1/withholding-certificates'.post.requestBody.content.'application/json'.example.supportingDocuments[1].supportCode",equalTo("02"));
     }
 
     private ObjectNode invoiceFixture(String name)throws IOException{
