@@ -265,9 +265,14 @@ conflicts. TEST and PRODUCTION have distinct series. A physical series can
 belong to only one tenant-owned counter even when another tenant has a
 matching RUC/profile; the second tenant receives a generic conflict.
 
-Allocation is one PostgreSQL upsert within the calling reactive transaction.
-The internal allocator never commits independently. A rollback releases the
-uncommitted reservation; committed numbers are never reused. The 49-digit
+Allocation reserves a new row with PostgreSQL `ON CONFLICT DO NOTHING` so both
+logical and physical unique indexes arbitrate concurrent first inserts. On
+conflict, a separate statement under READ COMMITTED atomically advances only
+the exact owning series. Targeting just one of the two unique indexes for
+an upsert can race with the other index on first allocation. Both statements
+share the calling reactive transaction; the internal allocator never commits
+independently. A rollback releases the uncommitted reservation; committed
+numbers are never reused. The 49-digit
 SRI access key uses the issue date, type, issuer, environment, locations,
 sequence, saved eight-digit numeric code, normal issuance code 1, and
 Modulo 11. The saved numeric code and number will be persisted alongside
