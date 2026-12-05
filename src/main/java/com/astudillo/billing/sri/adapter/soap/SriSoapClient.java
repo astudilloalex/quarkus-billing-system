@@ -103,7 +103,8 @@ final class SriSoapClient implements AutoCloseable {
                 .setDefaultConnectionConfig(ConnectionConfig.custom().setConnectTimeout(connect).setSocketTimeout(read).build())
                 .setMaxConnTotal(16).setMaxConnPerRoute(8).build();
         return HttpClients.custom().setConnectionManager(connections)
-                .setDefaultRequestConfig(RequestConfig.custom().setResponseTimeout(read).setConnectionRequestTimeout(connect).build())
+                .setDefaultRequestConfig(RequestConfig.custom().setResponseTimeout(read).setConnectionRequestTimeout(connect)
+                        .setAuthenticationEnabled(false).build())
                 // A network or SOAP failure is returned, never replayed by the transport.
                 .disableAutomaticRetries().disableRedirectHandling().disableCookieManagement().disableAuthCaching()
                 .build();
