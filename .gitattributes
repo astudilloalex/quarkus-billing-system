@@ -4,3 +4,6 @@ gradlew.bat text eol=crlf
 # Preserve published XSD/DTD and official example bytes.
 src/main/resources/sri/xsd/** -text -whitespace
 src/test/resources/sri/official-examples/** -text -whitespace
+
+# Preserve the exact bytes of the published WSDLs and pinned dependencies.
+src/main/resources/sri/wsdl/** -text
