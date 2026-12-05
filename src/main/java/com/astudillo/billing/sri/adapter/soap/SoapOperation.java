@@ -10,8 +10,8 @@ enum SoapOperation {
 
     final Operation operation;
     final String namespace,method,parameter,result;
-    // SOAP 1.1 document/literal binding. The official WSDL pin check must
-    // confirm this action before runtime requests are enabled.
+    // Both pinned official TEST contracts declare a SOAP 1.1
+    // document/literal binding with an empty SOAPAction.
     final String action="";
 
     SoapOperation(Operation operation,String namespace,String method,String parameter,String result) {

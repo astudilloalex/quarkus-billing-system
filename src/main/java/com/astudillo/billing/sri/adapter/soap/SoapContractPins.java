@@ -113,7 +113,7 @@ final class SoapContractPins {
             if(!element.getAttribute("name").equals(operation.method))continue;
             if(element.getParentNode() instanceof Element parent && WSDL_NS.equals(parent.getNamespaceURI())) {
                 if("portType".equals(parent.getLocalName()))declared=true;
-                if("binding".equals(parent.getLocalName())) {
+                if("binding".equals(parent.getLocalName())&&documentLiteral(parent,element)) {
                     for(var soap:descendants(element,SOAP_BINDING_NS,"operation"))
                         if(soap.hasAttribute("soapAction")&&operation.action.equals(soap.getAttribute("soapAction")))bound=true;
                 }
@@ -136,6 +136,14 @@ final class SoapContractPins {
         var result=responseFields.stream().filter(f->operation.result.equals(f.getAttribute("name"))).toList();
         String expectedType=operation==SoapOperation.RECEPTION?"base64Binary":"string";
         return parameter.size()==1&&qualifiedValue(parameter.getFirst(),"type",XSD_NS,expectedType)&&result.size()==1;
+    }
+
+    private static boolean documentLiteral(Element binding,Element operation) {
+        var soapBindings=children(binding,SOAP_BINDING_NS,"binding");
+        if(soapBindings.size()!=1||!"document".equals(soapBindings.getFirst().getAttribute("style"))||
+                !"http://schemas.xmlsoap.org/soap/http".equals(soapBindings.getFirst().getAttribute("transport")))return false;
+        var bodies=descendants(operation,SOAP_BINDING_NS,"body");
+        return bodies.size()==2&&bodies.stream().allMatch(body->"literal".equals(body.getAttribute("use")));
     }
 
     private static List<Element> allSchemas(Document document) {

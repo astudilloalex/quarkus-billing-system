@@ -39,8 +39,12 @@ class SoapContractPinsTest {
               xmlns:tns="%1$s" targetNamespace="%1$s">
               <wsdl:types><xs:schema><xs:import namespace="%1$s" schemaLocation="fixture.xsd"/></xs:schema></wsdl:types>
               <wsdl:portType name="Fixture"><wsdl:operation name="%2$s"/></wsdl:portType>
-              <wsdl:binding name="FixtureBinding" type="tns:Fixture"><wsdl:operation name="%2$s">
+              <wsdl:binding name="FixtureBinding" type="tns:Fixture">
+              <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+              <wsdl:operation name="%2$s">
                 <soap:operation soapAction=""/>
+                <wsdl:input><soap:body use="literal"/></wsdl:input>
+                <wsdl:output><soap:body use="literal"/></wsdl:output>
               </wsdl:operation></wsdl:binding>
             </wsdl:definitions>
             """.formatted(op.namespace,op.method);

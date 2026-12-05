@@ -15,28 +15,33 @@
   [client](https://github.com/AngeloBarzolaVillamar/open-api-facturacion-sri/blob/b41a7c79ba3fb2f0977efd3065bc126e1d9651ac/src/modules/sri/services/sri-soap.client.ts),
   and [response cases](https://github.com/AngeloBarzolaVillamar/open-api-facturacion-sri/blob/b41a7c79ba3fb2f0977efd3065bc126e1d9651ac/src/modules/sri/services/sri-soap-client.spec.ts).
 
-**Official WSDL retrieval is incomplete.** The two TEST WSDL GETs on
-2026-12-05 returned HTTP 403 (curl exit 22). We do not have verified WSDL
-bytes, import members, or SHA-256 values. No replacement WSDL is supplied.
-The manually bound codec is exercised against local synthetic response
-shapes; the production gateway returns `CONTRACT_UNAVAILABLE` without making
-a request until both official WSDL contracts and their imports are verified.
+Both original TEST contracts were retrieved successfully on **2026-12-05**
+after the earlier HTTP 403 responses. The exact files are checked in
+unaltered under `src/main/resources/sri/wsdl/`.
 
-To finish official pinning, download only the published TEST contract files
-and their declared imports. Record the exact URLs, retrieval date, filenames,
-and SHA-256 values; store original bytes under a stable classpath path under
-`src/main/resources/sri/`. Set `reception.resource`,
-`reception.sha256`, `authorization.resource`, and `authorization.sha256`
-in `sri/wsdl-pins.properties`. For each explicitly pinned dependency,
-list its ID in `imports`; set `import.<id>.from` to the importing resource's
-classpath path, `import.<id>.system-id` to the exact declared location,
-`import.<id>.resource` to the local dependency path and
-`import.<id>.sha256` to its verified hash. The guard checks the import closure,
-hashes, operation namespaces, declared SOAP actions, request argument types,
-and response wrapper names without fetching anything at runtime. Confirm the
-SOAP binding and update the codec if the original WSDL differs from the
-synthetic source shapes. Add an offline test over the real pinned contracts
-before this story is merged.
+| Official member | SHA-256 |
+| --- | --- |
+| `RecepcionComprobantesOffline.wsdl` | `4a71faf1c349d564b42ce74e64d0f47d4d7d532568359daafca0c16683e2236b` |
+| `AutorizacionComprobantesOffline.wsdl` | `0b2a4efa4ddfd5560022683f9841c0517ac15a7376227ab8db731b33e71862a0` |
+
+Each WSDL includes its version 1.0 XSD inline; neither declares a WSDL or
+external XSD import. Both specify SOAP 1.1 document/literal with the empty
+`SOAPAction`. Their namespaces, operation names, local argument names,
+argument types and result names agree with the manual bindings. Inline local
+fields have `elementFormDefault="unqualified"`; globally referenced record
+and message elements may be namespace-qualified. The codec accepts those
+qualified records and the unqualified record shapes documented in the earlier
+SRI examples, without ignoring unexpected list elements.
+
+The `sri/wsdl-pins.properties` manifest identifies and hashes the local
+contracts. If a later verified release adds declared dependencies, list each
+ID in `imports`, set `import.<id>.from` to the importing resource classpath
+path, `import.<id>.system-id` to the exact declared location,
+`import.<id>.resource` to the local dependency and `import.<id>.sha256`
+to its hash. The guard checks the import closure, hashes, operation
+namespaces, SOAP document/literal binding/actions, request argument types,
+and response wrapper names without downloading anything at runtime.
+A missing or inconsistent contract fails closed with `CONTRACT_UNAVAILABLE`.
 
 ## Transport and data decisions
 
@@ -105,7 +110,7 @@ WSDLs over the network and has no live acceptance test.
 ## Local proof
 
 ```sh
-./gradlew test --tests '*SriSoapClientTest' --tests '*SoapContractPinsTest' --console=plain
+./gradlew test --tests '*SriSoapClientTest' --tests '*SoapContractPinsTest' --tests '*OfficialSoapContractTest' --tests '*SriSoapGatewayTest' --console=plain
 ```
 
 The synthetic loopback SOAP responder verifies operation/parameter names,
@@ -116,5 +121,7 @@ receipt text. Fault, malformed/unrecognized replies, bad status, read timeout,
 dropped connection after receipt, redirects, and invalid local requests are
 distinct. Request counters prove no implicit reception replay. The separate
 test-only synthetic WSDL/import fixture tests the content-hash and binding
-guard, not official WSDL validity. Final acceptance still requires the two
-official local WSDLs and their imports.
+guard. The official-contract test independently compiles the unmodified inline
+schemas, validates the manual request payloads and namespace-qualified response
+fixtures, and verifies both real pins offline. The reactive gateway test uses
+only the loopback responder and the actual verified local WSDL guard.

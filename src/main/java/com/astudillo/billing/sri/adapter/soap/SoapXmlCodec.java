@@ -135,8 +135,10 @@ final class SoapXmlCodec {
         if(container==null) return List.of();
         var messages=new ArrayList<SriMessage>();
         for(var entry:wireList(container,"mensaje",operation)) {
-            messages.add(new SriMessage(requiredText(entry,"identificador",operation),
-                    requiredText(entry,"mensaje",operation),operation.operation.name(),
+            // The official WSDL makes these individual message fields
+            // optional; preserve partial records rather than inventing a code.
+            messages.add(new SriMessage(optionalText(entry,"identificador",operation),
+                    optionalText(entry,"mensaje",operation),operation.operation.name(),
                     optionalText(entry,"tipo",operation),optionalText(entry,"informacionAdicional",operation)));
         }
         return List.copyOf(messages);
