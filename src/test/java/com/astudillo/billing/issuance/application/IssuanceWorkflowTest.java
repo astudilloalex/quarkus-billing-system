@@ -35,6 +35,12 @@ import com.astudillo.billing.numbering.application.*;
 import com.astudillo.billing.numbering.domain.FiscalSeries;
 import com.astudillo.billing.reconciliation.application.*;
 import com.astudillo.billing.reconciliation.domain.*;
+import com.astudillo.billing.ride.application.*;
+import com.google.zxing.*;
+import com.google.zxing.common.HybridBinarizer;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.rendering.PDFRenderer;
+import org.apache.pdfbox.text.PDFTextStripper;
 import com.astudillo.billing.reconciliation.domain.LookupProgress.Outcome;
 import com.astudillo.billing.shared.application.*;
 import com.astudillo.billing.shared.domain.*;
@@ -105,6 +111,7 @@ class IssuanceWorkflowTest {
     @Inject Instance<FiscalWireMapper> wireMappers;
     @Inject FiscalSigner fiscalSigner;
     @Inject IssuancePreparation realPreparation;
+    @Inject RideRenderer rideRenderer;
 
     UUID tenant,other,issuer,point,certificate;
     String taxId;
@@ -644,10 +651,12 @@ class IssuanceWorkflowTest {
         var failing=new AuthorizationLookupCoordinator(failAfterTransition,issuance,jobs,lookupProgress,artifacts,tx,clock,DEFAULT_LOOKUP);
         assertThrows(IllegalStateException.class,()->VertxContextSupport.subscribeAndAwait(()->failing.apply(claim,response)));
         assertEquals(RECEIVED,document(accepted).state());assertEquals(0,authorizedArtifactCount(accepted));
+        assertEquals(0,countJobs(accepted.identity().id(),RIDE_RENDER));
         assertEquals(Outcome.QUEUED,cycle(claim).lastOutcome());
         assertInstanceOf(JobHandler.Completed.class,VertxContextSupport.subscribeAndAwait(()->lookupCoordinator(DEFAULT_LOOKUP).apply(claim,response)));
         assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.complete(claim,clock.instant())));
         assertEquals(AUTHORIZED,document(accepted).state());assertEquals(1,authorizedArtifactCount(accepted));
+        assertEquals(1,countJobs(accepted.identity().id(),RIDE_RENDER));
 
         var inconsistent=receivedDocument();byte[] original="synthetic inconsistent artifact".getBytes(StandardCharsets.UTF_8);
         VertxContextSupport.subscribeAndAwait(()->artifacts.storeOnce(tenant,inconsistent.identity().id(),AUTHORIZED_XML,original));
@@ -1274,6 +1283,198 @@ class IssuanceWorkflowTest {
         try{return VertxContextSupport.subscribeAndAwait(operation);}
         catch(Throwable failure){throw failure instanceof Exception exception?exception:new RuntimeException(failure);}
     }
+
+    @Test void authorizedRidesRenderFiveRealTypedFixturesAndDecodeAccessKey()throws Throwable{
+        String token=OidcTokens.token(tenant,"billing-writer","valid");
+        record Example(String route,String fixture,FiscalWireMapper mapper,String title,List<String> fields){}
+        var examples=List.of(
+                new Example("invoices","invoice-mixed.json",invoiceMapper,"FACTURA",
+                        List.of("Synthetic Buyer","BOOK-01","35.50","Payment allocations","Synthetic & test")),
+                new Example("credit-notes","credit-note-zero.json",creditMapper,"NOTA DE CRÉDITO",
+                        List.of("001-002-000000123","Return of one damaged unit","RETURN-01","19.00")),
+                new Example("debit-notes","debit-note-zero.json",debitMapper,"NOTA DE DÉBITO",
+                        List.of("001-002-000000123","Charge adjustment A","12.30","2.20")),
+                new Example("withholding-certificates","withholding-domestic.json",withholdingMapper,"COMPROBANTE DE RETENCIÓN",
+                        List.of("Synthetic Supplier","02/2025","001-002-000000321","6.30","15.60")),
+                new Example("dispatch-guides","dispatch-guide.json",guideMapper,"GUÍA DE REMISIÓN",
+                        List.of("ABC1234","Fixture destination A","Fixture destination B","Delivery of goods","2.5","3.125")));
+        for(var example:examples){
+            var doc=authorizeMapped(token,invoiceFixture(example.fixture()),example.route(),example.mapper());
+            assertEquals(1,countJobs(doc.identity().id(),RIDE_RENDER));
+            given().auth().oauth2(token).get(rideUrl(doc)).then().statusCode(404);
+            var before=doc;int receptions=sri.receptions.get(),lookups=sri.lookups.get();
+            runRide(doc,rideRenderer);
+            assertEquals(JobStatus.COMPLETED,rideJob(doc).status());
+            assertEquals(before,document(doc));
+            assertEquals(receptions,sri.receptions.get());assertEquals(lookups,sri.lookups.get());
+            var bytes=given().auth().oauth2(token).get(rideUrl(doc)).then().statusCode(200)
+                    .contentType("application/pdf").extract().asByteArray();
+            assertArrayEquals(artifact(doc,RIDE_PDF),bytes);
+            assertEquals(1,artifactCount(doc,RIDE_PDF));
+            try(var pdf=Loader.loadPDF(bytes)){
+                String extracted=new PDFTextStripper().getText(pdf).replaceAll("\\s+"," ");
+                for(String expected:List.of(example.title(),doc.identity().accessKey(),"001-002-000000001",
+                        "2025-02-07T14:30:00-05:00","PRUEBAS (TEST)",taxId))
+                    assertTrue(extracted.contains(expected),()->example.route()+" missing "+expected+": "+extracted);
+                for(String expected:example.fields())assertTrue(extracted.contains(expected),()->example.route()+" missing "+expected+": "+extracted);
+                if(example.route().equals("dispatch-guides")){
+                    assertFalse(extracted.contains("USD"));assertFalse(extracted.contains("Total (Importe total)"));
+                    assertFalse(extracted.contains("Tax groups"));
+                }
+                if(example.route().equals("invoices")){
+                    var page=new PDFRenderer(pdf).renderImageWithDPI(0,200);
+                    int w=page.getWidth(),h=page.getHeight()/2;
+                    var source=new RGBLuminanceSource(w,h,page.getRGB(0,0,w,h,null,0,w));
+                    var result=new MultiFormatReader().decode(new BinaryBitmap(new HybridBinarizer(source)),
+                            Map.of(DecodeHintType.POSSIBLE_FORMATS,List.of(BarcodeFormat.CODE_128),DecodeHintType.TRY_HARDER,true));
+                    assertEquals(doc.identity().accessKey(),result.getText());
+                }
+            }
+        }
+        assertEquals(5,sri.receptions.get());assertEquals(5,sri.lookups.get());
+    }
+
+    @Test void longInvoicePaginatesAndUsesHistoricalIssuerAndEscapedAccentedValues()throws Throwable{
+        String token=OidcTokens.token(tenant,"billing-writer","valid");
+        var input=invoiceFixture("invoice-zero.json");
+        ((ObjectNode)input.get("buyer")).put("legalName","María José Álvarez");
+        var lines=input.putArray("lines");
+        for(int i=1;i<=90;i++){
+            var line=lines.addObject();
+            line.put("productCode",String.format(Locale.ROOT,"LONG-%03d",i));
+            line.put("description","Synthetic line "+i+(i==90?" & <last>":""));
+            line.put("quantity",1);line.put("unitPrice",10);line.put("discount",0);
+            var tax=line.putArray("taxes").addObject();
+            tax.put("taxCode","2");tax.put("rateCode","0");tax.put("rate",0);tax.put("taxableBase",10);tax.put("amount",0);
+        }
+        ((ObjectNode)input.get("payments").get(0)).put("amount",900);
+        var authorized=authorizeMapped(token,input,"invoices",invoiceMapper);
+        VertxContextSupport.subscribeAndAwait(()->issuers.update(tenant,issuer,i->new Issuer(i.id(),i.tenantId(),i.taxId(),
+                "Changed issuer",i.tradeName(),"Changed address",i.accountingRequired(),i.specialTaxpayerNumber(),i.withholdingAgentCode(),
+                i.rimpeTaxpayer(),i.environment(),i.status(),i.createdAt(),Instant.now())));
+        runRide(authorized,rideRenderer);
+        assertEquals(JobStatus.COMPLETED,rideJob(authorized).status());
+        try(var pdf=Loader.loadPDF(artifact(authorized,RIDE_PDF))){
+            assertTrue(pdf.getNumberOfPages()>1);
+            String text=new PDFTextStripper().getText(pdf).replaceAll("\\s+"," ");
+            assertTrue(text.contains("María José Álvarez"));assertTrue(text.contains("LONG-090"));
+            assertTrue(text.contains("Synthetic line 90 & <last>"));assertTrue(text.contains("900.00"));
+            assertTrue(text.contains("Synthetic issuer"));assertFalse(text.contains("Changed issuer"));
+        }
+    }
+
+    @Test void rideFailureRetriesOnlyRenderingAndConcurrentCompletionsReuseFirstPdf()throws Throwable{
+        String token=OidcTokens.token(tenant,"billing-writer","valid");
+        var doc=authorizeMapped(token,invoiceFixture("invoice-zero.json"),"invoices",invoiceMapper);
+        byte[] signed=artifact(doc,SIGNED_XML),wrapper=artifact(doc,AUTHORIZED_XML);
+        var calls=new AtomicInteger();
+        given().auth().oauth2(token).get(rideUrl(doc)).then().statusCode(404);
+        runRide(doc,(document,authorization,receipt)->{
+            calls.incrementAndGet();return Uni.createFrom().failure(new RideRenderFailure(RideRenderFailure.Kind.RENDER_FAILED));
+        });
+        var retry=rideJob(doc);assertEquals(JobStatus.QUEUED,retry.status());assertEquals(1,retry.failureCount());
+        assertEquals(clock.instant().plusSeconds(5),retry.dueAt());
+        assertEquals(doc,document(doc));assertEquals(0,artifactCount(doc,RIDE_PDF));
+        given().auth().oauth2(token).get(rideUrl(doc)).then().statusCode(404);
+        clock.advance(Duration.ofSeconds(5));
+        var claim=claimRide(doc);
+        var ready=new CountDownLatch(2);var releaseFirst=new CompletableFuture<Void>();var releaseSecond=new CompletableFuture<Void>();
+        var original=new AtomicReference<byte[]>();var competitor=new AtomicReference<byte[]>();
+        RideRenderer first=(document,authorization,receipt)->rideRenderer.render(document,authorization,receipt)
+                .chain(bytes->{calls.incrementAndGet();original.set(bytes);return holdOnContext(bytes,ready,releaseFirst);});
+        RideRenderer second=(document,authorization,receipt)->rideRenderer.render(document,authorization,receipt)
+                .chain(bytes->{calls.incrementAndGet();byte[] different=Arrays.copyOf(bytes,bytes.length+1);different[different.length-1]=10;
+                    competitor.set(different);return holdOnContext(different,ready,releaseSecond);});
+        try(var executor=Executors.newFixedThreadPool(2)){
+            var a=executor.submit(()->awaitOnThread(()->rideWorker(first).handle(claim)));
+            var b=executor.submit(()->awaitOnThread(()->rideWorker(second).handle(claim)));
+            try{
+                assertTrue(ready.await(40,TimeUnit.SECONDS),"Both independent renders must reach the completion gate.");
+                assertFalse(Arrays.equals(original.get(),competitor.get()));
+                releaseFirst.complete(null);
+                assertInstanceOf(JobHandler.Completed.class,a.get(30,TimeUnit.SECONDS));
+                assertArrayEquals(original.get(),artifact(doc,RIDE_PDF));
+                releaseSecond.complete(null);
+                assertInstanceOf(JobHandler.Completed.class,b.get(30,TimeUnit.SECONDS));
+                assertArrayEquals(original.get(),artifact(doc,RIDE_PDF));
+            }finally{releaseFirst.complete(null);releaseSecond.complete(null);}
+        }
+        assertEquals(3,calls.get());
+        // Simulated worker death after the first PDF commit but before job completion.
+        clock.advance(Duration.ofSeconds(61));
+        var recovered=claimRide(doc);
+        assertNotEquals(claim.claimToken(),recovered.claimToken());
+        assertInstanceOf(JobHandler.Completed.class,VertxContextSupport.subscribeAndAwait(()->rideWorker((d,a,signedXml)->{
+            fail("Stored RIDE must be reused before rendering.");return Uni.createFrom().nullItem();
+        }).handle(recovered)));
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.complete(recovered,clock.instant())));
+        assertEquals(JobStatus.COMPLETED,rideJob(doc).status());assertEquals(1,artifactCount(doc,RIDE_PDF));
+        assertEquals(1,sri.receptions.get());assertEquals(1,sri.lookups.get());assertEquals(doc,document(doc));
+        assertArrayEquals(signed,artifact(doc,SIGNED_XML));assertArrayEquals(wrapper,artifact(doc,AUTHORIZED_XML));
+        byte[] a=given().auth().oauth2(token).get(rideUrl(doc)).then().statusCode(200).contentType("application/pdf").extract().asByteArray();
+        byte[] b=given().auth().oauth2(token).get(rideUrl(doc)).then().statusCode(200).extract().asByteArray();
+        assertArrayEquals(original.get(),a);assertArrayEquals(a,b);
+        given().auth().oauth2(OidcTokens.token(other,"billing-reader","valid")).get(rideUrl(doc)).then().statusCode(404);
+    }
+
+    @Test void rideRejectsMismatchedAuthorizedEvidenceWithoutChangingDocument()throws Throwable{
+        String token=OidcTokens.token(tenant,"billing-writer","valid");
+        var doc=authorizeMapped(token,invoiceFixture("invoice-zero.json"),"invoices",invoiceMapper);
+        var signed=artifact(doc,SIGNED_XML);
+        var wrapper=artifact(doc,AUTHORIZED_XML);
+        var wrong=new String(wrapper,StandardCharsets.UTF_8).replace("Printed book","Different item")
+                .getBytes(StandardCharsets.UTF_8);
+        assertFalse(Arrays.equals(wrapper,wrong));
+        var error=assertThrows(RideRenderFailure.class,()->VertxContextSupport.subscribeAndAwait(()->rideRenderer.render(doc,wrong,signed)));
+        assertEquals(RideRenderFailure.Kind.INVALID_EVIDENCE,error.kind());
+        assertEquals(doc,document(doc));assertEquals(0,artifactCount(doc,RIDE_PDF));
+        assertEquals(1,sri.receptions.get());assertEquals(1,sri.lookups.get());
+    }
+
+    private FiscalDocument authorizeMapped(String token,ObjectNode input,String route,FiscalWireMapper mapper)throws Throwable{
+        var accepted=postFiscalDocument(token,"ride-"+UUID.randomUUID(),input,"/api/v1/"+route);
+        // HTTP acceptance uses the real application clock. Long fixture
+        // validation/rendering must not leave our controlled worker in the past.
+        if(clock.instant().isBefore(accepted.acceptedAt()))
+            clock.advance(Duration.between(clock.instant(),accepted.acceptedAt()).plusSeconds(1));
+        runMappedDocument(accepted,mapper);assertEquals(RECEIVED,document(accepted).state());
+        String record=authorizationRecord("AUTORIZADO",accepted,artifact(accepted,SIGNED_XML));
+        sri.lookupResponse.set(key->authorizationReply(key,record));runLookup(accepted,DEFAULT_LOOKUP,5);
+        var authorized=document(accepted);assertEquals(AUTHORIZED,authorized.state());return authorized;
+    }
+    private RideWorker rideWorker(RideRenderer renderer){return new RideWorker(documents,artifacts,jobs,renderer,tx,clock);}
+    private void runRide(FiscalDocument target,RideRenderer renderer)throws Throwable{
+        var worker=rideWorker(renderer);
+        var scoped=new JobHandler(){
+            @Override public JobKind kind(){return RIDE_RENDER;}
+            @Override public Uni<Result> handle(BillingJob claim){
+                return claim.tenantId().equals(tenant)&&claim.documentId().equals(target.identity().id())?
+                        worker.handle(claim):Uni.createFrom().item(new Completed());
+            }
+        };
+        var runner=new JobRunner(jobs,clock,1000,LEASE,5,Duration.ofSeconds(5),Duration.ofMinutes(5));
+        VertxContextSupport.subscribeAndAwait(()->runner.runBatch(List.of(scoped)));
+    }
+    private BillingJob claimRide(FiscalDocument doc)throws Throwable{
+        var claimed=VertxContextSupport.subscribeAndAwait(()->jobs.claimDue(Set.of(RIDE_RENDER),clock.instant(),LEASE,1000));
+        BillingJob wanted=null;
+        for(var job:claimed){
+            if(tenant.equals(job.tenantId())&&doc.identity().id().equals(job.documentId())){assertNull(wanted);wanted=job;}
+            else assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.complete(job,clock.instant())));
+        }
+        return Objects.requireNonNull(wanted,"Target render must be due.");
+    }
+    private BillingJob rideJob(FiscalDocument doc)throws Throwable{
+        UUID id=VertxContextSupport.subscribeAndAwait(()->Panache.withSession(()->Panache.getSession().chain(session->
+                session.createNativeQuery("select id from billing.billing_jobs where tenant_id=:tenant and document_id=:doc and kind='RIDE_RENDER'",UUID.class)
+                        .setParameter("tenant",tenant).setParameter("doc",doc.identity().id()).getSingleResult())));
+        return lookupJob(id);
+    }
+    private long artifactCount(FiscalDocument doc,ArtifactKind kind)throws Throwable{
+        return VertxContextSupport.subscribeAndAwait(()->artifacts.listMetadata(tenant,doc.identity().id()))
+                .stream().filter(a->a.kind()==kind).count();
+    }
+    private static String rideUrl(FiscalDocument doc){return "/api/v1/documents/"+doc.identity().id()+"/artifacts/ride-pdf";}
 
     private ObjectNode invoiceFixture(String name)throws IOException{
         var body=(ObjectNode)json.readTree(Files.readString(Path.of("docs/fixtures",name)));
