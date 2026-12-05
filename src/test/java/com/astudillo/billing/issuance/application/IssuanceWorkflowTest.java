@@ -12,6 +12,7 @@ import com.astudillo.billing.issuance.domain.*;
 import com.astudillo.billing.issuance.domain.IssuanceMetadata.*;
 import com.astudillo.billing.issuer.application.IssuerRepository;
 import com.astudillo.billing.invoice.adapter.xml.InvoiceWireMapper;
+import com.astudillo.billing.purchasesettlement.adapter.xml.PurchaseSettlementWireMapper;
 import com.astudillo.billing.creditnote.adapter.xml.CreditNoteWireMapper;
 import com.astudillo.billing.debitnote.adapter.xml.DebitNoteWireMapper;
 import com.astudillo.billing.withholding.adapter.xml.WithholdingWireMapper;
@@ -108,6 +109,7 @@ class IssuanceWorkflowTest {
     @Inject Vertx vertx;
     @Inject ObjectMapper json;
     @Inject InvoiceWireMapper invoiceMapper;
+    @Inject PurchaseSettlementWireMapper purchaseMapper;
     @Inject CreditNoteWireMapper creditMapper;
     @Inject DebitNoteWireMapper debitMapper;
     @Inject WithholdingWireMapper withholdingMapper;
@@ -1527,6 +1529,78 @@ class IssuanceWorkflowTest {
             if("RUC Proveedor".equals(field.getAttribute("nombre"))){assertEquals(provider,field.getTextContent());count++;}
         }
         assertEquals(1,count);assertEquals(1,sri.receptions.get());assertEquals(1,sri.lookups.get());
+    }
+
+    @Test void purchaseSettlementUsesSupplierSpecificType03SnapshotAndAuthorizedPdf()throws Throwable{
+        String token=OidcTokens.token(tenant,"billing-writer","valid"),route="/api/v1/purchase-settlements";
+        String key="purchase-"+UUID.randomUUID();var input=invoiceFixture("purchase-settlement.json");
+        var accepted=postFiscalDocument(token,key,input,route);var identity=accepted.identity();
+        assertEquals(DocumentType.PURCHASE_SETTLEMENT,identity.series().documentType());
+        assertEquals("03",identity.accessKey().substring(8,10));assertEquals("000000001",identity.sequence());
+        assertEquals("1.1.0",identity.schemaVersion());
+        assertEquals(new BigDecimal("57.50"),accepted.snapshot().fiscalData().get("total"));
+        var xml=xmlDocument(UnvalidatedWireFixture.serialize(accepted,purchaseMapper));
+        assertEquals("liquidacionCompra",xml.getDocumentElement().getTagName());
+        assertEquals("1.1.0",xml.getDocumentElement().getAttribute("version"));
+        assertEquals("05",xmlText(xml,"tipoIdentificacionProveedor"));assertEquals("0100000000",xmlText(xml,"identificacionProveedor"));
+        assertEquals("Proveedor Sintético",xmlText(xml,"razonSocialProveedor"));
+        assertEquals("50.00",xmlText(xml,"totalSinImpuestos"));assertEquals("1.00",xmlText(xml,"totalDescuento"));
+        assertEquals("57.50",xmlText(xml,"importeTotal"));assertEquals("50.00",xmlText(xml,"precioTotalSinImpuesto"));
+        assertEquals("7.50",xmlText(xml,"valor"));assertEquals("30",xmlText(xml,"plazo"));assertEquals("dias",xmlText(xml,"unidadTiempo"));
+        assertEquals("15.00",elementText((org.w3c.dom.Element)xml.getElementsByTagName("totalImpuesto").item(0),"tarifa"));
+        assertEquals(0,xml.getElementsByTagName("razonSocialComprador").getLength());assertEquals(0,xml.getElementsByTagName("reembolsos").getLength());
+        assertEquals(identity.id(),postFiscalDocument(token,key,input,route).identity().id());
+        assertEquals(1,countJobs(identity.id(),ISSUANCE));assertEquals(1,countTenantDocuments());
+        var site=VertxContextSupport.subscribeAndAwait(()->locations.resolvePoint(tenant,point)).orElseThrow();
+        assertEquals(1,VertxContextSupport.subscribeAndAwait(()->sequences.read(identity.series())));
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.INVOICE,SriEnvironment.TEST))));
+        // The production preparation still rejects the absent original type-03
+        // schema. The local wire/signing fixture boundary is explicit.
+        var failure=assertThrows(IssuancePreparation.Failure.class,()->VertxContextSupport.subscribeAndAwait(()->realPreparation.unsigned(accepted)));
+        assertEquals(ReviewReason.PREPARATION_UNAVAILABLE,failure.reason());
+        runMappedDocument(accepted,purchaseMapper);assertEquals(RECEIVED,document(accepted).state());
+        var signed=artifact(accepted,SIGNED_XML);
+        assertEquals(1,xmlDocument(signed).getElementsByTagNameNS("http://www.w3.org/2000/09/xmldsig#","Signature").getLength());
+        String record=authorizationRecord("AUTORIZADO",accepted,signed);
+        sri.lookupResponse.set(queried->authorizationReply(queried,record));runLookup(accepted,DEFAULT_LOOKUP,5);
+        var authorized=document(accepted);assertEquals(AUTHORIZED,authorized.state());
+        var wrapper=xmlDocument(artifact(authorized,AUTHORIZED_XML));
+        assertEquals(identity.accessKey(),xmlText(wrapper,"numeroAutorizacion"));
+        var embedded=xmlDocument(xmlText(wrapper,"comprobante").getBytes(StandardCharsets.UTF_8));
+        assertEquals("liquidacionCompra",embedded.getDocumentElement().getTagName());
+        assertEquals(identity.accessKey(),xmlText(embedded,"claveAcceso"));assertEquals("57.50",xmlText(embedded,"importeTotal"));
+        runRide(authorized,rideRenderer);assertEquals(JobStatus.COMPLETED,rideJob(authorized).status());
+        try(var pdf=Loader.loadPDF(artifact(authorized,RIDE_PDF))){
+            String text=new PDFTextStripper().getText(pdf).replaceAll("\\s+"," ");
+            for(String expected:List.of("LIQUIDACIÓN DE COMPRA","Proveedor Sintético","0100000000","PURCHASE-01","57.50",identity.accessKey()))
+                assertTrue(text.contains(expected),()->"Missing purchase RIDE field "+expected);
+        }
+        given().auth().oauth2(token).queryParam("documentType","PURCHASE_SETTLEMENT").queryParam("counterpartyIdentification","0100000000")
+                .get("/api/v1/documents").then().statusCode(200).body("items.size()",equalTo(1)).body("items[0].id",equalTo(identity.id().toString()));
+        given().auth().oauth2(OidcTokens.token(other,"billing-reader","valid")).get("/api/v1/documents/"+identity.id()).then().statusCode(404);
+        given().auth().oauth2(OidcTokens.token(other,"billing-reader","valid")).get(rideUrl(authorized)).then().statusCode(404);
+        assertEquals(1,sri.receptions.get());assertEquals(1,sri.lookups.get());
+    }
+
+    @Test void invalidPurchaseSupplierTaxAndRequiredPaymentTermFailBeforeAllocation()throws Throwable{
+        String route="/api/v1/purchase-settlements",token=OidcTokens.token(tenant,"billing-writer","valid");
+        var input=invoiceFixture("purchase-settlement.json");
+        var missing=input.deepCopy();((ObjectNode)missing.get("supplier")).remove("legalName");
+        assertFiscalError(token,missing,422,"supplier.legalName",route);
+        var finalConsumer=input.deepCopy();((ObjectNode)finalConsumer.get("supplier")).put("identificationTypeCode","07").put("identificationNumber","9999999999999");
+        assertFiscalError(token,finalConsumer,422,"supplier.identificationTypeCode",route);
+        var badTax=input.deepCopy();((ObjectNode)badTax.path("lines").get(0).path("taxes").get(0)).put("rateCode","9999");
+        assertFiscalError(token,badTax,422,"lines[0].taxes[0].rateCode",route);
+        var badTerm=input.deepCopy();((ObjectNode)badTerm.path("payments").get(0)).remove(List.of("term","timeUnit"));
+        assertFiscalError(token,badTerm,422,"payments[0].term",route);
+        var unsupported=input.deepCopy();unsupported.putArray("reimbursements");
+        assertFiscalError(token,unsupported,422,"reimbursements",route);
+        assertEquals(0,countTenantDocuments());assertEquals(0,countTenantJobs());assertEquals(0,countTenantRows("billing.issuance_keys"));
+        var site=VertxContextSupport.subscribeAndAwait(()->locations.resolvePoint(tenant,point)).orElseThrow();
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.PURCHASE_SETTLEMENT,SriEnvironment.TEST))));
+        assertEquals(0,sri.receptions.get());assertEquals(0,sri.lookups.get());
+        given().accept("application/json").get("/q/openapi?format=json").then().statusCode(200)
+                .body("paths.'/api/v1/purchase-settlements'.post.requestBody.content.'application/json'.example.supplier.identificationTypeCode",equalTo("05"));
     }
 
     private FiscalDocument authorizeMapped(String token,ObjectNode input,String route,FiscalWireMapper mapper)throws Throwable{

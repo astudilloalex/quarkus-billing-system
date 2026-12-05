@@ -16,7 +16,7 @@ public record IssuanceCommand(UUID issuerId,UUID emissionPointId,DocumentType do
 
     public String schemaVersion(){
         return switch(documentType){
-            case INVOICE,CREDIT_NOTE,DISPATCH_GUIDE->"1.1.0";
+            case INVOICE,PURCHASE_SETTLEMENT,CREDIT_NOTE,DISPATCH_GUIDE->"1.1.0";
             case DEBIT_NOTE->"1.0.0";
             case WITHHOLDING_CERTIFICATE->"2.0.0";
         };
