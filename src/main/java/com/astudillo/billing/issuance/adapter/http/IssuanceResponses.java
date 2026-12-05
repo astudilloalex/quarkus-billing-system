@@ -15,7 +15,7 @@ public final class IssuanceResponses {
     public static Response accepted(IssuanceService.Acceptance acceptance){
         var document=DocumentStatusView.from(acceptance.document());
         var response=Response.status(acceptance.finished()?200:202)
-                .location(URI.create("/api/v1/documents/"+document.id())).entity(document);
+                .location(URI.create("documents/"+document.id())).entity(document);
         if(acceptance.waited())response.header("Preference-Applied","wait=5");
         return response.build();
     }

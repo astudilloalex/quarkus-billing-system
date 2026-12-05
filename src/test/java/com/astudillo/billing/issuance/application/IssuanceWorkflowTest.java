@@ -405,7 +405,7 @@ class IssuanceWorkflowTest {
                 .body(body).post("/api/v1/fixture-issuance").then().statusCode(202).body("status",equalTo("QUEUED")).extract();
         String id=initial.path("id");
         String location="/api/v1/documents/"+id;
-        assertTrue(initial.header("Location").endsWith(location));
+        assertEquals(location,URI.create(initial.header("Location")).getPath());
         given().auth().oauth2(token).get(location).then().statusCode(200).body("id",equalTo(id),"documentType",equalTo("INVOICE"));
         given().auth().oauth2(foreign).get(location).then().statusCode(404);
         given().auth().oauth2(token).contentType("application/json").body(body).post("/api/v1/fixture-issuance")
@@ -536,8 +536,10 @@ class IssuanceWorkflowTest {
             var first=executor.submit(()->{start.await();return given().auth().oauth2(writer).post(url);});
             var second=executor.submit(()->{start.await();return given().auth().oauth2(admin).post(url);});
             start.countDown();
-            first.get(15,TimeUnit.SECONDS).then().statusCode(202).header("Location",endsWith(location));
-            second.get(15,TimeUnit.SECONDS).then().statusCode(202).header("Location",endsWith(location));
+            var firstResponse=first.get(15,TimeUnit.SECONDS).then().statusCode(202).extract().response();
+            var secondResponse=second.get(15,TimeUnit.SECONDS).then().statusCode(202).extract().response();
+            assertEquals(location,URI.create(firstResponse.header("Location")).getPath());
+            assertEquals(location,URI.create(secondResponse.header("Location")).getPath());
         }
         assertEquals(2,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
         var queued=outstandingLookup(accepted);
@@ -1119,7 +1121,7 @@ class IssuanceWorkflowTest {
         String reader=OidcTokens.token(tenant,"billing-reader","valid"),otherReader=OidcTokens.token(other,"billing-reader","valid");
         for(int i=0;i<3;i++){
             var fetched=given().auth().oauth2(reader).get(location);
-            assertEquals(200,fetched.statusCode(),"Location "+location+" returned "+fetched.asString());
+            assertEquals(200,fetched.statusCode(),"The actual issuance Location must resolve.");
             fetched.then().body("id",equalTo(id),"status",equalTo("AUTHORIZED"),"accessKey",equalTo(accepted.identity().accessKey()))
                     .body("availableArtifacts",org.hamcrest.Matchers.hasItems("unsigned-xml","signed-xml","authorized-xml"));
             given().auth().oauth2(reader).queryParam("accessKey",accepted.identity().accessKey()).get("/api/v1/documents")
@@ -1146,7 +1148,7 @@ class IssuanceWorkflowTest {
         var response=given().auth().oauth2(token).contentType("application/json").header("Idempotency-Key",key)
                 .body(json.writeValueAsString(body)).post(route).then().statusCode(202).extract().response();
         UUID id=UUID.fromString(response.jsonPath().getString("id"));
-        assertTrue(response.getHeader("Location").endsWith("/api/v1/documents/"+id));
+        assertEquals("/api/v1/documents/"+id,URI.create(response.getHeader("Location")).getPath());
         return VertxContextSupport.subscribeAndAwait(()->documents.findDocument(tenant,id)).orElseThrow();
     }
     private void assertInvoiceError(String token,JsonNode body,int status,String field)throws Exception{

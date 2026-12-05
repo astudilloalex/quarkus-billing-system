@@ -31,7 +31,7 @@ public class ReconciliationResource {
         return caller.require(Permission.COMMAND).chain(context->coordinator.request(context,HttpInputs.uuid(id,"id")))
                 .map(document->{
                     var view=DocumentStatusView.from(document);
-                    return Response.accepted(view).location(URI.create("/api/v1/documents/"+view.id())).build();
+                    return Response.accepted(view).location(URI.create("documents/"+view.id())).build();
                 });
     }
 }

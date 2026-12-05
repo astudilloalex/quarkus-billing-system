@@ -11,7 +11,8 @@ dependency. They never submit, reconcile or generate an artifact.
   the same ID. A foreign issuer/filter produces an empty page, not
   information about its documents.
 - `GET /api/v1/documents/{id}`: expanded version of the existing issuance
-  Location. Scalars include immutable fiscal identity, sequence,
+  Location. The acceptance/reconcile responses now use an application-base
+  relative URI so Quarkus does not duplicate the `/api/v1` prefix. Scalars include immutable fiscal identity, sequence,
   environment, dates, authorization number/time (null when absent).
   Includes the accepted issuer snapshot, English type-specific fiscalData,
   available artifact kinds, original SRI diagnostics and separate English
