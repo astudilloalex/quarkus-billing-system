@@ -1,0 +1,12 @@
+# Offline assembly path: the build context contains only the complete
+# checksummed-wrapper JVM package and the compiled health probe.
+FROM docker.io/library/eclipse-temurin:25-jre-noble@sha256:22979b66470fe2b26bfe2716793388ddcc131cc6965772f1d0383c8154138fdd
+RUN groupadd --gid 10001 billing && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin billing
+WORKDIR /opt/billing
+COPY --chown=10001:10001 quarkus-app/ ./
+COPY --chown=10001:10001 probe/ /opt/billing-probe/
+USER 10001:10001
+ENV TZ=UTC
+EXPOSE 8080 9000
+HEALTHCHECK --interval=15s --timeout=5s --start-period=45s CMD ["java","-cp","/opt/billing-probe","HealthProbe","http://127.0.0.1:9000/q/health/ready"]
+ENTRYPOINT ["java","-Djava.awt.headless=true","-jar","/opt/billing/quarkus-run.jar"]

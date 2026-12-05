@@ -29,7 +29,25 @@ require_rootless() {
   fi
 }
 build() {
-  "$engine" build -f Containerfile -t "$app_image" .
+  case "${BILLING_CONTAINER_BUILD_MODE:-multi-stage}" in
+    multi-stage) "$engine" build -f Containerfile -t "$app_image" . ;;
+    prebuilt)
+      # For an executor with an already populated Gradle cache but no
+      # container build-network DNS. Transfer only the assembled package,
+      # never the host Gradle cache, settings, or generated secrets.
+      local context; context="$(mktemp -d)"
+      (
+        trap 'rm -rf -- "$context"' EXIT
+        local flags=()
+        [[ "${BILLING_BUILD_OFFLINE:-false}" != true ]] || flags+=(--offline)
+        ./gradlew --no-daemon clean assemble --console=plain "${flags[@]}"
+        cp -a build/quarkus-app "$context/quarkus-app"
+        mkdir -p "$context/probe"
+        javac --release 25 -d "$context/probe" scripts/local/HealthProbe.java
+        "$engine" build -f scripts/local/RuntimeContainerfile -t "$app_image" "$context"
+      ) ;;
+    *) echo "Unknown container build mode." >&2; exit 2 ;;
+  esac
   "$engine" build -f scripts/local/FixtureContainerfile -t "$fixture_image" .
 }
 write_env() {
