@@ -1431,6 +1431,28 @@ class IssuanceWorkflowTest {
         assertEquals(1,sri.receptions.get());assertEquals(1,sri.lookups.get());
     }
 
+    @Test void rideRetainsOfficialAnnex26ProviderValueFromAuthorizedRecord()throws Throwable{
+        String provider="0190000000001",token=OidcTokens.token(tenant,"billing-writer","valid");
+        var accepted=postInvoice(token,"provider-ride-"+UUID.randomUUID(),invoiceFixture("invoice-zero.json"));
+        runMappedDocument(accepted,invoiceMapper,provider);assertEquals(RECEIVED,document(accepted).state());
+        String record=authorizationRecord("AUTORIZADO",accepted,artifact(accepted,SIGNED_XML));
+        sri.lookupResponse.set(key->authorizationReply(key,record));runLookup(accepted,DEFAULT_LOOKUP,5);
+        var doc=document(accepted);assertEquals(AUTHORIZED,doc.state());runRide(doc,rideRenderer);
+        assertEquals(JobStatus.COMPLETED,rideJob(doc).status());
+        try(var pdf=Loader.loadPDF(artifact(doc,RIDE_PDF))){
+            String text=new PDFTextStripper().getText(pdf).replaceAll("\\s+"," ");
+            assertTrue(text.contains("RUC Proveedor"));assertTrue(text.contains(provider));
+            assertFalse(text.contains("RUCProveedorSistema"));
+        }
+        var signed=xmlDocument(artifact(doc,SIGNED_XML));
+        var fields=signed.getElementsByTagName("campoAdicional");int count=0;
+        for(int i=0;i<fields.getLength();i++){
+            var field=(org.w3c.dom.Element)fields.item(i);
+            if("RUC Proveedor".equals(field.getAttribute("nombre"))){assertEquals(provider,field.getTextContent());count++;}
+        }
+        assertEquals(1,count);assertEquals(1,sri.receptions.get());assertEquals(1,sri.lookups.get());
+    }
+
     private FiscalDocument authorizeMapped(String token,ObjectNode input,String route,FiscalWireMapper mapper)throws Throwable{
         var accepted=postFiscalDocument(token,"ride-"+UUID.randomUUID(),input,"/api/v1/"+route);
         // HTTP acceptance uses the real application clock. Long fixture
@@ -1511,11 +1533,15 @@ class IssuanceWorkflowTest {
     }
     private void runMappedInvoice(FiscalDocument accepted)throws Throwable{runMappedDocument(accepted,invoiceMapper);}
     private void runMappedDocument(FiscalDocument accepted,FiscalWireMapper mapper)throws Throwable{
+        runMappedDocument(accepted,mapper,null);
+    }
+    private void runMappedDocument(FiscalDocument accepted,FiscalWireMapper mapper,String providerTaxId)throws Throwable{
         // Exercise the actual mapper and actual scoped PKCS12 signer, while
         // explicitly using a test-only validation substitute for absent XSDs.
         var mapperPreparation=new IssuancePreparation(){
             @Override public Uni<byte[]> unsigned(FiscalDocument doc){
-                return Uni.createFrom().item(UnvalidatedWireFixture.serialize(doc,mapper));
+                return Uni.createFrom().item(providerTaxId==null?UnvalidatedWireFixture.serialize(doc,mapper):
+                        UnvalidatedWireFixture.serializeWithProvider(doc,mapper,providerTaxId));
             }
             @Override public Uni<byte[]> sign(FiscalDocument doc,UUID version,byte[] bytes){
                 assertEquals(accepted.identity().id(),doc.identity().id());

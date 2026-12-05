@@ -19,6 +19,10 @@ public final class UnvalidatedWireFixture implements FiscalXml {
         return new FiscalXmlSerializer(new ProviderRucPolicy(Optional.empty(),Optional.empty(),false))
                 .serialize(document,mapper.map(document));
     }
+    public static byte[] serializeWithProvider(FiscalDocument document,FiscalWireMapper mapper,String providerTaxId){
+        return new FiscalXmlSerializer(new ProviderRucPolicy(LocalSchemaRegistry.fromClasspath().providerFieldName(),
+                Optional.of(providerTaxId),true)).serialize(document,mapper.map(document));
+    }
     @Override public Uni<Prepared> prepare(FiscalDocument document){
         // Mock the preparation boundary, not an official schema. The
         // preview service only consumes the unsigned bytes in this test.
