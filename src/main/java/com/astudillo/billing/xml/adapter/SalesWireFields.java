@@ -33,6 +33,19 @@ public final class SalesWireFields {
         info.add(text("razonSocialComprador",buyer.text("legalName")));
         info.add(text("identificacionComprador",buyer.text("identificationNumber")));
     }
+    public static List<WireElement> adjustmentHeader(FiscalDocument document,SnapshotValues data){
+        var info=new ArrayList<WireElement>();var buyer=data.object("buyer");
+        var issuer=document.snapshot().issuer();var reference=data.object("modifiedDocument");
+        info.add(date("fechaEmision",document.identity().issueDate()));
+        optional(info,"dirEstablecimiento",issuer.establishmentAddress());
+        buyerIdentity(info,buyer);buyerNameAndNumber(info,buyer);
+        optional(info,"contribuyenteEspecial",issuer.specialTaxpayerNumber());
+        info.add(text("obligadoContabilidad",issuer.accountingRequired()?"SI":"NO"));
+        info.add(text("codDocModificado",reference.text("typeCode")));
+        info.add(text("numDocModificado",reference.text("number")));
+        info.add(date("fechaEmisionDocSustento",reference.date("issueDate")));
+        return info;
+    }
     /** Header totals use code, rate code, taxable base and value, not a duplicate percentage. */
     public static WireElement totalTaxes(SnapshotValues data){
         return group("totalConImpuestos",data.rows("taxTotals").stream().map(row->group("totalImpuesto",

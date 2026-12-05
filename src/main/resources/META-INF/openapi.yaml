@@ -153,6 +153,51 @@ paths:
         '409': {description: Inactive issuing hierarchy.}
         '422': {$ref: '#/components/responses/ValidationFailure'}
         '503': {description: Verified required XML contract or configuration not available; no unvalidated preview is served.}
+  /api/v1/credit-notes:
+    post:
+      summary: Accept a credit note against an external invoice
+      description: Writer or admin. Positive adjustment magnitude; referenced invoice need not exist in this database. VAT uses the original invoice issue date. The original document is never changed.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: Prefer, in: header, schema: {type: string, example: 'wait=5'}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreditNoteRequest'}
+            example:
+              issuerId: '00000000-0000-4000-8000-000000000010'
+              emissionPointId: '00000000-0000-4000-8000-000000000012'
+              issueDate: '2026-04-08'
+              buyer: {identificationTypeCode: '05', identificationNumber: '0100000000', legalName: Synthetic Buyer}
+              modifiedDocument: {typeCode: '01', number: '001-002-000000123', issueDate: '2026-04-02'}
+              reason: Return of one damaged unit
+              lines:
+                - productCode: RETURN-01
+                  auxiliaryCode: '0002'
+                  description: Returned units
+                  quantity: 2
+                  unitPrice: 10.00
+                  discount: 1.00
+                  taxes: [{taxCode: '2', rateCode: '0', rate: 0, taxableBase: 19.00, amount: 0.00}]
+      responses:
+        '202':
+          description: Accepted or replayed.
+          headers:
+            Location: {schema: {type: string, format: uri-reference}}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}
+        '200':
+          description: Finished decision within the requested wait.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}
+        '400': {description: Malformed request or missing idempotency key.}
+        '401': {description: Authentication required.}
+        '403': {description: Writer or administrator permission required.}
+        '404': {description: Scoped issuing configuration not found.}
+        '409': {description: Idempotency or configuration conflict.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
 components:
   securitySchemes:
     bearerAuth:
@@ -404,6 +449,34 @@ components:
           description: Includes named contact fields and reserves one provider slot. Provider identification is configuration-only.
           items: {$ref: '#/components/schemas/NamedFiscalField'}
         previewSequence: {type: string, pattern: '^[0-9]{9}$', example: '000000042', description: Positive preview-only sequence; never allocated or persisted.}
+    ModifiedInvoiceReference:
+      type: object
+      additionalProperties: false
+      required: [typeCode, number, issueDate]
+      properties:
+        typeCode: {type: string, enum: ['01'], description: Ordinary invoice reference in this supported adjustment profile.}
+        number: {type: string, pattern: '^[0-9]{3}-[0-9]{3}-[0-9]{9}$'}
+        issueDate: {type: string, format: date, description: Original invoice issue date; selects the applicable VAT rate.}
+    CreditNoteRequest:
+      type: object
+      additionalProperties: false
+      required: [issuerId, emissionPointId, issueDate, buyer, modifiedDocument, reason, lines]
+      properties:
+        issuerId: {type: string, format: uuid}
+        emissionPointId: {type: string, format: uuid}
+        issueDate: {type: string, format: date}
+        buyer: {$ref: '#/components/schemas/FiscalParty'}
+        modifiedDocument: {$ref: '#/components/schemas/ModifiedInvoiceReference'}
+        reason: {type: string, minLength: 1, maxLength: 300}
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: {$ref: '#/components/schemas/FiscalSaleLine'}
+        additionalFields:
+          type: array
+          maxItems: 14
+          items: {$ref: '#/components/schemas/NamedFiscalField'}
   responses:
     ValidationFailure:
       description: A well-formed request violates field or business constraints.

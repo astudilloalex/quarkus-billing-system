@@ -10,6 +10,7 @@ import com.astudillo.billing.issuance.domain.*;
 import com.astudillo.billing.issuance.domain.IssuanceMetadata.*;
 import com.astudillo.billing.issuer.application.IssuerRepository;
 import com.astudillo.billing.invoice.adapter.xml.InvoiceWireMapper;
+import com.astudillo.billing.creditnote.adapter.xml.CreditNoteWireMapper;
 import com.astudillo.billing.signature.application.FiscalSigner;
 import com.astudillo.billing.xml.application.FiscalXml;
 import com.astudillo.billing.xml.adapter.UnvalidatedWireFixture;
@@ -91,6 +92,7 @@ class IssuanceWorkflowTest {
     @Inject Vertx vertx;
     @Inject ObjectMapper json;
     @Inject InvoiceWireMapper invoiceMapper;
+    @Inject CreditNoteWireMapper creditMapper;
     @Inject Instance<FiscalWireMapper> wireMappers;
     @Inject FiscalSigner fiscalSigner;
     @Inject IssuancePreparation realPreparation;
@@ -830,20 +832,88 @@ class IssuanceWorkflowTest {
                 .body("paths.'/api/v1/invoices/preview'.post.requestBody.content.'application/json'.example.previewSequence",equalTo("000000042"));
     }
 
+    @Test void creditNotesPreserveExternalInvoiceAndUseTheirOwnSequenceAndDatedTax()throws Throwable{
+        String route="/api/v1/credit-notes",token=OidcTokens.token(tenant,"billing-writer","valid");
+        var body=invoiceFixture("credit-note-zero.json");String key="credit-"+UUID.randomUUID();
+        assertEquals(0,countTenantDocuments());
+        var accepted=postFiscalDocument(token,key,body,route);
+        assertEquals(DocumentType.CREDIT_NOTE,accepted.identity().series().documentType());
+        assertEquals("04",accepted.identity().accessKey().substring(8,10));assertEquals("000000001",accepted.identity().sequence());
+        var xml=xmlDocument(UnvalidatedWireFixture.serialize(accepted,creditMapper));
+        assertEquals("notaCredito",xml.getDocumentElement().getTagName());assertEquals("1.1.0",xml.getDocumentElement().getAttribute("version"));
+        assertEquals("19.00",xmlText(xml,"totalSinImpuestos"));assertEquals("19.00",xmlText(xml,"valorModificacion"));
+        assertEquals("1.00",xmlText(xml,"descuento"));assertEquals("01",xmlText(xml,"codDocModificado"));
+        assertEquals("001-002-000000123",xmlText(xml,"numDocModificado"));assertEquals("02/04/2026",xmlText(xml,"fechaEmisionDocSustento"));
+        assertEquals("Return of one damaged unit",xmlText(xml,"motivo"));
+        assertEquals("RETURN-01",xmlText(xml,"codigoInterno"));assertEquals("0002",xmlText(xml,"codigoAdicional"));
+        assertEquals(0,xml.getElementsByTagName("codigoPrincipal").getLength());assertEquals(0,xml.getElementsByTagName("codigoAuxiliar").getLength());
+        assertEquals(0,xml.getElementsByTagName("direccionComprador").getLength());assertEquals(3,xml.getElementsByTagName("campoAdicional").getLength());
+        var site=VertxContextSupport.subscribeAndAwait(()->locations.resolvePoint(tenant,point)).orElseThrow();
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.INVOICE,SriEnvironment.TEST))));
+        assertEquals(1,countTenantDocuments());
+        runMappedDocument(accepted,creditMapper);assertEquals(RECEIVED,document(accepted).state());
+        String record=authorizationRecord("AUTORIZADO",accepted,artifact(accepted,SIGNED_XML));
+        sri.lookupResponse.set(queried->authorizationReply(queried,record));runLookup(accepted,DEFAULT_LOOKUP,5);
+        assertEquals(AUTHORIZED,document(accepted).state());assertEquals(1,authorizedArtifactCount(accepted));
+        assertEquals(accepted.identity().id(),postFiscalDocument(token,key,body,route).identity().id());
+        assertEquals(1,countJobs(accepted.identity().id(),ISSUANCE));assertEquals(1,sri.receptions.get());
+
+        // Source date is in the pinned 15% period even though the adjustment
+        // itself is later; no current-rate substitution or local invoice lookup.
+        var taxed=postFiscalDocument(token,"taxed-credit-"+UUID.randomUUID(),invoiceFixture("credit-note-taxable.json"),route);
+        assertEquals("000000002",taxed.identity().sequence());
+        var taxXml=xmlDocument(UnvalidatedWireFixture.serialize(taxed,creditMapper));
+        assertEquals("19.00",xmlText(taxXml,"totalSinImpuestos"));assertEquals("21.85",xmlText(taxXml,"valorModificacion"));
+        assertEquals("4",xmlText(taxXml,"codigoPorcentaje"));assertEquals("15.00",xmlText(taxXml,"tarifa"));
+        assertEquals("2.85",elementText((org.w3c.dom.Element)taxXml.getElementsByTagName("totalImpuesto").item(0),"valor"));
+        assertEquals("07/02/2025",xmlText(taxXml,"fechaEmisionDocSustento"));
+        runMappedDocument(taxed,creditMapper);assertEquals(RECEIVED,document(taxed).state());
+        assertEquals(2,sri.receptions.get());assertEquals(2,countTenantDocuments());
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.INVOICE,SriEnvironment.TEST))));
+    }
+
+    @Test void invalidCreditReferencesReasonsAndMagnitudesNeverQueue()throws Throwable{
+        String route="/api/v1/credit-notes",token=OidcTokens.token(tenant,"billing-writer","valid");
+        var body=invoiceFixture("credit-note-zero.json");
+        var number=body.deepCopy();((ObjectNode)number.path("modifiedDocument")).put("number","001-002-123");
+        assertFiscalError(token,number,422,"modifiedDocument.number",route);
+        var unsupported=body.deepCopy();((ObjectNode)unsupported.path("modifiedDocument")).put("typeCode","07");
+        assertFiscalError(token,unsupported,422,"modifiedDocument.typeCode",route);
+        var date=body.deepCopy();((ObjectNode)date.path("modifiedDocument")).put("issueDate","2026-04-31");
+        assertFiscalError(token,date,422,"modifiedDocument.issueDate",route);
+        var reason=body.deepCopy();reason.put("reason"," ");assertFiscalError(token,reason,422,"reason",route);
+        var negative=body.deepCopy();((ObjectNode)negative.path("lines").get(0)).put("quantity",-2);
+        assertFiscalError(token,negative,422,"lines[0].quantity",route);
+        var missing=body.deepCopy();missing.remove("lines");assertFiscalError(token,missing,422,"lines",route);
+        given().auth().oauth2(OidcTokens.token(other,"billing-writer","valid")).contentType("application/json")
+                .header("Idempotency-Key","foreign-credit").body(json.writeValueAsString(body)).post(route).then().statusCode(404);
+        assertEquals(0,countTenantDocuments());assertEquals(0,countTenantJobs());assertEquals(0,countTenantRows("billing.issuance_keys"));
+        var site=VertxContextSupport.subscribeAndAwait(()->locations.resolvePoint(tenant,point)).orElseThrow();
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.CREDIT_NOTE,SriEnvironment.TEST))));
+        given().accept("application/json").get("/q/openapi").then().statusCode(200)
+                .body("paths.'/api/v1/credit-notes'.post.requestBody.content.'application/json'.example.modifiedDocument.number",equalTo("001-002-000000123"));
+    }
+
     private ObjectNode invoiceFixture(String name)throws IOException{
         var body=(ObjectNode)json.readTree(Files.readString(Path.of("docs/fixtures",name)));
         body.put("issuerId",issuer.toString());body.put("emissionPointId",point.toString());return body;
     }
     private FiscalDocument postInvoice(String token,String key,JsonNode body)throws Throwable{
+        return postFiscalDocument(token,key,body,"/api/v1/invoices");
+    }
+    private FiscalDocument postFiscalDocument(String token,String key,JsonNode body,String route)throws Throwable{
         var response=given().auth().oauth2(token).contentType("application/json").header("Idempotency-Key",key)
-                .body(json.writeValueAsString(body)).post("/api/v1/invoices").then().statusCode(202).extract().response();
+                .body(json.writeValueAsString(body)).post(route).then().statusCode(202).extract().response();
         UUID id=UUID.fromString(response.jsonPath().getString("id"));
         assertTrue(response.getHeader("Location").endsWith("/api/v1/documents/"+id));
         return VertxContextSupport.subscribeAndAwait(()->documents.findDocument(tenant,id)).orElseThrow();
     }
     private void assertInvoiceError(String token,JsonNode body,int status,String field)throws Exception{
+        assertFiscalError(token,body,status,field,"/api/v1/invoices");
+    }
+    private void assertFiscalError(String token,JsonNode body,int status,String field,String route)throws Exception{
         given().auth().oauth2(token).contentType("application/json").header("Idempotency-Key","invalid-"+UUID.randomUUID())
-                .body(json.writeValueAsString(body)).post("/api/v1/invoices").then().statusCode(status)
+                .body(json.writeValueAsString(body)).post(route).then().statusCode(status)
                 .body("errors[0].field",equalTo(field));
     }
     private void setIssuerEnvironment(SriEnvironment environment)throws Throwable{
@@ -857,12 +927,13 @@ class IssuanceWorkflowTest {
                 .chain(certificates::replace)).id();}
         finally {Arrays.fill(material,(byte)0);Arrays.fill(password,'\0');}
     }
-    private void runMappedInvoice(FiscalDocument accepted)throws Throwable{
+    private void runMappedInvoice(FiscalDocument accepted)throws Throwable{runMappedDocument(accepted,invoiceMapper);}
+    private void runMappedDocument(FiscalDocument accepted,FiscalWireMapper mapper)throws Throwable{
         // Exercise the actual mapper and actual scoped PKCS12 signer, while
         // explicitly using a test-only validation substitute for absent XSDs.
         var mapperPreparation=new IssuancePreparation(){
             @Override public Uni<byte[]> unsigned(FiscalDocument doc){
-                return Uni.createFrom().item(UnvalidatedWireFixture.serialize(doc,invoiceMapper));
+                return Uni.createFrom().item(UnvalidatedWireFixture.serialize(doc,mapper));
             }
             @Override public Uni<byte[]> sign(FiscalDocument doc,UUID version,byte[] bytes){
                 assertEquals(accepted.identity().id(),doc.identity().id());
