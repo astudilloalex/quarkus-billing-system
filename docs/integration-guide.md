@@ -70,7 +70,7 @@ are strings and retain leading zeros.
 Mapping details: [invoice](invoices.md), [credit](credit-notes.md),
 [debit](debit-notes.md), [withholding](withholding-certificates.md),
 [dispatch](dispatch-guides.md), [XML pins](sri-xml-contracts.md).
-The current XSD files are a release gate, not supplied by these examples.
+The original selected XSDs are byte-pinned in the packaged application; see the XML source manifest.
 
 ## Issue, replay and poll
 
@@ -170,12 +170,10 @@ event envelope carries version 1 and a stable UUID across retries. Read
 
 ```sh
 ./scripts/local/containers.sh up
-./scripts/local/walkthrough.sh --gate-only
-# Once the original official fiscal contract pins are verified:
 ./scripts/local/walkthrough.sh --full
 ```
 
-The gate-only scenario checks the generated OpenAPI, provisions the
+The historical gate-only diagnostic for an installation missing verified pins checks the generated OpenAPI, provisions the
 issuer/site/development certificate, checks preview 503, accepts one
 invoice (202), waits for REVIEW_REQUIRED with the safe review reason “Verified local fiscal preparation is unavailable.” (internal PREPARATION_UNAVAILABLE),
 checks three missing artifacts (404), idempotent replay (202), foreign
@@ -188,8 +186,8 @@ and OIDC fixtures, not external credentials.
 
 The independently executable local tests exercise the full typed request
 acceptance, mapper, actual disposable PKCS#12 signing, loopback SOAP
-classification, authorization/PDF persistence and retrieval while explicitly
-substituting only the unavailable official XML validation boundary:
+classification, authorization/PDF persistence and retrieval using the actual production
+original XSD validation and signing bridge:
 
 ```sh
 ./gradlew test --tests '*IssuanceWorkflowTest'
@@ -197,8 +195,9 @@ substituting only the unavailable official XML validation boundary:
 ./gradlew clean build
 ```
 
-A successful fixture signature/PDF or upstream stubbed controller comparison
-does not prove official XSD validation or regulatory acceptance. Before
+Original unchanged XSD validation is independently exercised on complete
+unsigned and signed synthetic fixtures. A local signature/PDF or controller
+comparison alone does not prove live regulatory acceptance. Before
 using any actual SRI environment, verify downloaded official archive bytes,
 current guide/Annex 26 and printed representation requirements, actual
 dated tax catalog coverage, configured issuer/credential/number cutover,
@@ -206,8 +205,8 @@ and the selected environment/endpoints. Any live SRI submission is a
 separate operator action. The [parity matrix](migration-coverage.md) states
 intentional scope decisions. In addition to the five core routes, optional
 #32 adds POST /purchase-settlements with its own [supplier fixture and
-mapping](purchase-settlements.md); original official type-03 XSD validation
-remains required. #33 and #34 are separately tracked extensions.
+mapping](purchase-settlements.md); the original type-03 schema and complete
+unsigned/signed fixture are verified. #33 and #34 are separately tracked extensions.
 
 
 ### Recorded packaged check
@@ -225,4 +224,6 @@ All three download requests were 404. Equivalent replay was 202 with the
 same ID/key, foreign active tenant read was 404, admin audit was 200.
 Fixture counters remained exactly zero before/after. Two app/DB restarts
 also preserved the record (see [deployment evidence](local-deployment.md)).
-No successful packaged authorization or official XSD validation is claimed.
+That run preceded the successful retrieval and pinning of all original fiscal
+archives. A new full packaged run with the real original schemas is recorded
+separately; the historical diagnostic is not a successful authorization.

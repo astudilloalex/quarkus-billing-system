@@ -1,6 +1,7 @@
 package com.astudillo.billing.invoice.application;
 
 import com.astudillo.billing.document.domain.*;
+import com.astudillo.billing.fiscal.application.FiscalValidation;
 import com.astudillo.billing.issuance.domain.IssuanceCommand;
 import com.astudillo.billing.location.application.LocationRepository;
 import com.astudillo.billing.numbering.application.AccessKeyGenerator;
@@ -38,6 +39,7 @@ public class InvoicePreviewService {
                     UseCaseFailure.Kind.NOT_FOUND,"NOT_FOUND","The resource was not found."));
             if(!site.eligible())return Uni.createFrom().failure(new UseCaseFailure(UseCaseFailure.Kind.CONFLICT,
                     "INACTIVE_LOCATION","The issuing hierarchy is inactive."));
+            FiscalValidation.requireIssuerRuc(site.issuer().taxId());
             return validation.validate(command,site).chain(data->{
                 var series=FiscalSeries.from(site,DocumentType.INVOICE,SriEnvironment.TEST);
                 var generated=keys.generate(command.issueDate(),series,Integer.parseInt(sequence),NUMERIC_CODE);

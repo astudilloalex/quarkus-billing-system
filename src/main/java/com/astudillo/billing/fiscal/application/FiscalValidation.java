@@ -29,6 +29,15 @@ public class FiscalValidation {
                 new ExactAmounts.Rate(entry.parentCode(),entry.code(),entry.percentage(),entry.classification()));
     }
 
+    /** The six selected original fiscal XSDs use numeroRuc=[0-9]{10}001
+     * for infoTributaria/ruc, not a general taxpayer-checksum algorithm. */
+    public static void requireIssuerRuc(String taxId) {
+        if(taxId==null||!taxId.matches("[0-9]{10}001"))
+            throw new UseCaseFailure(UseCaseFailure.Kind.VALIDATION,"FISCAL_VALIDATION_FAILED",
+                    "The fiscal data is invalid.",List.of(new UseCaseFailure.FieldError("issuerId",
+                    "The configured issuer RUC does not satisfy the selected fiscal XML format (13 digits ending in 001).")));
+    }
+
     public static <T> T validated(Supplier<T> work) {
         try { return work.get(); }
         catch(FieldViolation e) {
