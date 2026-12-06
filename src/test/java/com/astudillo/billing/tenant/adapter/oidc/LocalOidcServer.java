@@ -20,7 +20,7 @@ public final class LocalOidcServer implements AutoCloseable {
     private static final String KEY_ID = "billing-local-ephemeral";
     private static final Set<String> ROLES = Set.of("billing-reader", "billing-writer", "billing-admin", "none");
     private static final Set<String> VARIANTS = Set.of("valid", "expired", "wrong-audience",
-            "wrong-issuer", "invalid-signature", "unsigned", "missing-tenant", "invalid-tenant");
+            "wrong-issuer", "invalid-signature", "unsigned", "missing-tenant", "invalid-tenant", "short-lived");
     private final HttpServer server;
     private final KeyPair keys;
     private final KeyPair untrusted;
@@ -71,7 +71,7 @@ public final class LocalOidcServer implements AutoCloseable {
         String roles = role.equals("none") ? "[]" : "[\"" + role + "\"]";
         String payload = "{\"iss\":\"" + tokenIssuer + "\",\"aud\":\"" + audience
                 + "\",\"sub\":\"local-fixture-user\",\"iat\":" + (expired ? now - 1200 : now)
-                + ",\"exp\":" + (expired ? now - 600 : now + 600)
+                + ",\"exp\":" + (expired ? now - 600 : now + (variant.equals("short-lived") ? 5 : 600))
                 + ",\"realm_access\":{\"roles\":" + roles + "}" + tenantField + "}";
         boolean unsigned = variant.equals("unsigned");
         String header = "{\"alg\":\"" + (unsigned ? "none" : "RS256") + "\",\"typ\":\"JWT\",\"kid\":\"" + KEY_ID + "\"}";

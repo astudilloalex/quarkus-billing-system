@@ -17,7 +17,10 @@ out="${BILLING_LOCAL_STATE:-$root/.local-billing/$prefix}/walkthrough-$run_id"
 mkdir -p "$out"
 private="$(mktemp -d)"
 trap 'rm -rf -- "$private"' EXIT
-if [[ "$mode" == --full ]]; then command -v pdftotext >/dev/null || { echo "Install a local pdftotext reader for the full walkthrough." >&2; exit 2; }; fi
+if [[ "$mode" == --full ]]; then
+  command -v pdftotext >/dev/null || { echo "Install a local pdftotext reader for the full walkthrough." >&2; exit 2; }
+  scripts/local/email-walkthrough.sh --check
+fi
 curl -fsS --max-time 5 "$fixtures/ready" >/dev/null
 curl -fsS --max-time 5 "$management/q/health/ready" >/dev/null
 admin="$(scripts/local/containers.sh token billing-admin)"
@@ -39,9 +42,10 @@ import json,sys
 p=json.load(open(sys.argv[1]))["paths"]
 for route in ["invoices","invoices/preview","credit-notes","debit-notes","withholding-certificates","dispatch-guides",
               "documents","documents/{id}","documents/{id}/artifacts/{kind}","documents/{id}/cancel",
-              "documents/{id}/reconcile","webhooks","audit-events"]:
+              "documents/{id}/reconcile","webhooks","audit-events","purchase-settlements",
+              "documents/{id}/email-deliveries","documents/{id}/email-deliveries/{deliveryId}","events"]:
     assert "/api/v1/"+route in p, route
-print("Generated OpenAPI matches core guide paths.")
+print("Generated OpenAPI matches core and optional guide paths.")
 PY
 # A new synthetic issuer for this disposable run; no real RUC is verified or used.
 ruc="$(python3 -c 'import secrets; print("01"+str(secrets.randbelow(10**11)).zfill(11))')"
@@ -155,7 +159,8 @@ if [[ "$mode" == --full ]]; then
   for spec in 'credit-note credit-notes credit-note-zero.json notaCredito' \
               'debit-note debit-notes debit-note-zero.json notaDebito' \
               'withholding withholding-certificates withholding-domestic.json comprobanteRetencion' \
-              'guide dispatch-guides dispatch-guide.json guiaRemision'; do
+              'guide dispatch-guides dispatch-guide.json guiaRemision' \
+              'purchase purchase-settlements purchase-settlement.json liquidacionCompra'; do
     read -r label route fixture xml_root <<< "$spec"
     prepare_fixture "$fixture" "$out/$label-request.json"
     submit "$label" "$route" "$out/$label-request.json"
@@ -177,7 +182,7 @@ python3 - "$mode" "$out/counters-before.json" "$out/counters-after.json" <<'PY'
 import json,sys
 before=json.load(open(sys.argv[2]));after=json.load(open(sys.argv[3]))
 if sys.argv[1]=="--gate-only": assert before==after,(before,after)
-else: assert after["receptions"]-before["receptions"]==6,(before,after)
+else: assert after["receptions"]-before["receptions"]==7,(before,after)
 print("Local SOAP counter checks passed.")
 PY
 request 200 "$admin" GET /api/v1/audit-events "$out/audit.json"
@@ -185,5 +190,7 @@ echo "Evidence retained at $out"
 if [[ "$mode" == --gate-only ]]; then
   echo "FAIL-CLOSED GATE VERIFIED; full official-schema issuance and authorized PDF walkthrough remain outstanding."
 else
-  echo "Full synthetic local issuance, rejection, replay, foreign isolation and download walkthrough passed."
+  scripts/local/email-walkthrough.sh "$invoice_doc"
+  python3 scripts/local/sse-resume.py "$out/invoice-request.json"
+  echo "Full six-type synthetic issuance, rejection, replay, artifact, mock-email and durable SSE restart walkthrough passed."
 fi

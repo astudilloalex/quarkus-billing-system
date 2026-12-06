@@ -9,7 +9,9 @@ credentials or receiver details. Public state names map to the seven
 `document.*` event names in OpenAPI. The per-tenant event head serializes
 new appends through commit; the historical prefix is backfilled deterministically
 from pre-V15 transitions (true historical commit order was not recorded).
-There is no event deletion policy in this version.
+There is no event deletion policy in this version. The optional
+[tenant SSE endpoint](event-stream.md) reuses these exact durable events
+independently of webhook subscriptions.
 
 ## Administration and destinations
 

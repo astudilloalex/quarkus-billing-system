@@ -212,7 +212,21 @@ after authorization and RIDE generation. Send an empty POST
 `/api/v1/documents/{id}/email-deliveries`
 with a unique Idempotency-Key, then GET the receipt Location. The linked guide
 provides copyable curl commands, relay settings and mock-only tests.
-#34 is separately tracked.
+Optional #34 provides [tenant SSE](event-stream.md) with bearer-authenticated
+GET /api/v1/events, durable Last-Event-ID resume, heartbeat and token expiry.
+Follow the linked local test and packaged disconnect/restart replay commands.
+
+The combined `--full` walkthrough now covers six fiscal types, the synthetic
+rejection, explicit mock-only email and durable SSE replay across app restart.
+It requires all original official schemas **and** a disposable stack created
+with explicit mock-email enablement (`BILLING_EMAIL_ENABLED=true`,
+`BILLING_MAIL_MOCK=true`, `QUARKUS_PROFILE=test`). When creating a new local
+stack, set `BILLING_LOCAL_ENABLE_MOCK_EMAIL=true` before `containers.sh up`;
+for an existing disposable stack only, set the two email values in its
+private app.env, then recreate its containers without resetting its database.
+The full walkthrough refuses email unless those mock-only settings are present.
+Use `--gate-only` when the original schemas are absent; this verifies all
+documented core/optional OpenAPI paths but does not assert fiscal authorization.
 
 
 ### Recorded packaged check

@@ -508,5 +508,7 @@ adds POST /api/v1/purchase-settlements, with its own provisional source
 mapping, supplier fixture and still-required XSD pin. [Explicit email
 delivery](docs/email-delivery.md) queues the exact retained XML/PDF to
 the recorded single recipient, with scoped receipts, persistent retry
-and review of ambiguous SMTP outcomes. It is disabled by default. These extensions
+and review of ambiguous SMTP outcomes. It is disabled by default. [Tenant SSE](docs/event-stream.md)
+streams the durable status events, supports a scoped Last-Event-ID cursor
+and disconnect/expiry cleanup. These extensions
 are not inferred to be part of the five-route core contract. See the [parity matrix](docs/migration-coverage.md).
