@@ -562,6 +562,42 @@ paths:
         '409': {description: Idempotency or configuration conflict.}
         '422': {$ref: '#/components/responses/ValidationFailure'}
 
+  /api/v1/documents/{id}/email-deliveries:
+    post:
+      summary: Explicitly queue authorized XML and RIDE email delivery
+      description: Writer or admin. Empty request body; use the single recorded recipient, never a supplied address. Same document and key returns the existing delivery; a new key is an intentional new send.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+      responses:
+        '202':
+          description: Queued or replayed delivery receipt.
+          headers:
+            Location: {schema: {type: string, format: uri}, description: Scoped receipt URL.}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/EmailDeliveryAccepted'}}
+        '400': {description: Missing or malformed idempotency key or ID.}
+        '401': {description: Authentication required.}
+        '403': {description: Writer or admin required.}
+        '404': {description: Missing or foreign document.}
+        '409': {description: ARTIFACTS_NOT_READY; authorized XML and PDF are required.}
+        '422': {description: RECIPIENT_EMAIL_UNAVAILABLE or nonempty request body., content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}}
+        '503': {description: EMAIL_DELIVERY_UNAVAILABLE; deployment has not enabled delivery.}
+  /api/v1/documents/{id}/email-deliveries/{deliveryId}:
+    get:
+      summary: Read a tenant-scoped email delivery receipt
+      description: SENT means accepted by SMTP relay only; REVIEW_REQUIRED indicates uncertain handoff. No recipient or attachment bytes returned.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: deliveryId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Safe delivery receipt., content: {application/json: {schema: {$ref: '#/components/schemas/EmailDeliveryView'}}}}
+        '401': {description: Authentication required.}
+        '403': {description: Billing read permission required.}
+        '404': {description: Missing or foreign receipt.}
+
 components:
   securitySchemes:
     bearerAuth:
@@ -570,6 +606,29 @@ components:
       bearerFormat: JWT
       description: OIDC access token with a tenant_id UUID and billing realm roles.
   schemas:
+    EmailDeliveryStatus:
+      type: string
+      enum: [QUEUED, SENT, FAILED, REVIEW_REQUIRED]
+    EmailDeliveryAccepted:
+      type: object
+      required: [id, documentId, status]
+      properties:
+        id: {type: string, format: uuid}
+        documentId: {type: string, format: uuid}
+        status: {$ref: '#/components/schemas/EmailDeliveryStatus'}
+    EmailDeliveryView:
+      allOf:
+        - {$ref: '#/components/schemas/EmailDeliveryAccepted'}
+        - type: object
+          required: [attempts, messageId, createdAt, updatedAt]
+          properties:
+            attempts: {type: integer, minimum: 0}
+            messageId: {type: string}
+            createdAt: {type: string, format: date-time}
+            updatedAt: {type: string, format: date-time}
+            lastAttemptAt: {type: [string, 'null'], format: date-time}
+            sentAt: {type: [string, 'null'], format: date-time}
+
     PurchaseSettlementRequest:
       type: object
       additionalProperties: false

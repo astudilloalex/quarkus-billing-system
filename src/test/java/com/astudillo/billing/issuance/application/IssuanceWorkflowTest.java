@@ -6,6 +6,11 @@ import com.astudillo.billing.certificate.application.*;
 import com.astudillo.billing.document.application.DocumentRepository;
 import com.astudillo.billing.document.application.DocumentSearch;
 import com.astudillo.billing.document.application.CancellationService;
+import com.astudillo.billing.email.application.*;
+import com.astudillo.billing.email.domain.EmailDelivery;
+import com.astudillo.billing.email.adapter.smtp.QuarkusEmailTransport;
+import io.quarkus.mailer.MockMailbox;
+import io.vertx.ext.mail.mailencoder.MailEncoder;
 import com.astudillo.billing.document.domain.*;
 import com.astudillo.billing.issuance.adapter.http.FixtureIssuanceResource;
 import com.astudillo.billing.issuance.adapter.preparation.XmlSigningPreparation;
@@ -123,6 +128,9 @@ class IssuanceWorkflowTest {
     @Inject CorrelationProvider correlations;
     @Inject MeterRegistry metrics;
     @Inject QueueSampler queueSampler;
+    @Inject EmailDeliveryRepository emails;
+    @Inject EmailTransport emailTransport;
+    @Inject MockMailbox mailbox;
 
     UUID tenant,other,issuer,point,certificate;
     String taxId;
@@ -1621,6 +1629,184 @@ class IssuanceWorkflowTest {
         assertEquals(0,sri.receptions.get());assertEquals(0,sri.lookups.get());
         given().accept("application/json").get("/q/openapi?format=json").then().statusCode(200)
                 .body("paths.'/api/v1/purchase-settlements'.post.requestBody.content.'application/json'.example.supplier.identificationTypeCode",equalTo("05"));
+    }
+
+    @Test void emailExplicitConcurrentReplayUsesOneMockMessageAndExactAuthorizedAttachments()throws Throwable{
+        String token=OidcTokens.token(tenant,"billing-writer","valid");
+        String reader=OidcTokens.token(tenant,"billing-reader","valid");
+        var doc=authorizeMapped(token,invoiceFixture("invoice-zero.json"),"invoices",invoiceMapper);
+        runRide(doc,rideRenderer);
+        byte[] xml=artifact(doc,AUTHORIZED_XML),pdf=artifact(doc,RIDE_PDF);
+        mailbox.clear();
+        String key="email-"+UUID.randomUUID();UUID first,second;
+        try(var executor=Executors.newFixedThreadPool(2)){
+            var start=new CountDownLatch(1);
+            var a=executor.submit(()->{start.await();return requestEmail(token,doc,key);});
+            var b=executor.submit(()->{start.await();return requestEmail(token,doc,key);});
+            start.countDown();first=a.get(30,TimeUnit.SECONDS);second=b.get(30,TimeUnit.SECONDS);
+        }
+        assertEquals(first,second);assertEquals(1,countJobs(doc.identity().id(),EMAIL_DELIVERY));
+        assertEquals(1,countTenantRows("billing.email_deliveries"));assertEquals(0,mailbox.getTotalMessagesSent());
+        var queued=email(doc,first);assertEquals(EmailDelivery.Status.QUEUED,queued.status());assertEquals(0,queued.attempts());
+        runEmail(queued,emailTransport,5);
+        var sent=email(doc,first);assertEquals(EmailDelivery.Status.SENT,sent.status());
+        assertEquals(1,sent.attempts());assertNotNull(sent.lastAttemptAt());assertNotNull(sent.sentAt());
+        assertEquals(JobStatus.COMPLETED,lookupJob(sent.jobId()).status());
+        assertEquals(queued.messageId(),sent.messageId());
+        var messages=mailbox.getMailMessagesSentTo("buyer@example.invalid");
+        assertEquals(1,messages.size());assertEquals(1,mailbox.getTotalMessagesSent());
+        var message=messages.getFirst();
+        assertEquals(List.of("buyer@example.invalid"),message.getTo());
+        assertTrue(message.getCc()==null||message.getCc().isEmpty());
+        assertTrue(message.getBcc()==null||message.getBcc().isEmpty());
+        assertEquals(sent.messageId(),message.getHeaders().get("Message-ID"));
+        assertEquals(2,message.getAttachment().size());
+        var parts=message.getAttachment();
+        assertEquals(doc.identity().accessKey()+".xml",parts.get(0).getName());
+        assertEquals("application/xml",parts.get(0).getContentType());
+        assertArrayEquals(xml,parts.get(0).getData().getBytes());
+        assertEquals(doc.identity().accessKey()+".pdf",parts.get(1).getName());
+        assertEquals("application/pdf",parts.get(1).getContentType());
+        assertArrayEquals(pdf,parts.get(1).getData().getBytes());
+        // Inspect the real Vert.x MIME encoder, not only the logical mock.
+        var encoder=new MailEncoder(message,"billing.invalid");
+        String mime=encoder.encode();
+        assertEquals(sent.messageId(),encoder.getMessageID());
+        assertEquals(1,mime.lines().filter(line->line.startsWith("Message-ID:")).count());
+        assertTrue(mime.contains("Content-Type: application/xml"));assertTrue(mime.contains("Content-Type: application/pdf"));
+        assertTrue(mime.contains(doc.identity().accessKey()+".xml"));assertTrue(mime.contains(doc.identity().accessKey()+".pdf"));
+        var view=given().auth().oauth2(reader).get(emailUrl(doc)+"/"+first).then().statusCode(200)
+                .body("status",equalTo("SENT")).body("attempts",equalTo(1))
+                .body("messageId",equalTo(sent.messageId())).extract().asString();
+        assertFalse(view.contains("buyer@example.invalid"));assertFalse(view.contains("idempotencyHash"));
+        assertEquals(first,requestEmail(token,doc,key));
+        var disabled=new EmailService(documents,artifacts,emails,jobs,tx,clock,false,"billing.invalid");
+        assertEquals(first,VertxContextSupport.subscribeAndAwait(()->disabled.accept(caller,doc.identity().id(),key)).id());
+        assertEquals("EMAIL_DELIVERY_UNAVAILABLE",assertThrows(UseCaseFailure.class,()->VertxContextSupport.subscribeAndAwait(()->
+                disabled.accept(caller,doc.identity().id(),"new-key-while-disabled"))).code());
+        assertEquals(1,countJobs(doc.identity().id(),EMAIL_DELIVERY));assertEquals(1,mailbox.getTotalMessagesSent());
+        given().auth().oauth2(OidcTokens.token(other,"billing-reader","valid")).get(emailUrl(doc)+"/"+first).then().statusCode(404);
+        given().auth().oauth2(OidcTokens.token(other,"billing-writer","valid")).header("Idempotency-Key",key)
+                .post(emailUrl(doc)).then().statusCode(404);
+        given().auth().oauth2(reader).header("Idempotency-Key","different").post(emailUrl(doc)).then().statusCode(403);
+        assertEquals(AUTHORIZED,document(doc).state());assertArrayEquals(xml,artifact(doc,AUTHORIZED_XML));
+        assertArrayEquals(pdf,artifact(doc,RIDE_PDF));assertEquals(1,sri.receptions.get());assertEquals(1,sri.lookups.get());
+    }
+
+    @Test void emailRejectsMissingArtifactsMissingInvalidOrAmbiguousRecordedRecipientAndOverride()throws Throwable{
+        String token=OidcTokens.token(tenant,"billing-writer","valid");
+        mailbox.clear();
+        var noPdf=authorizeMapped(token,invoiceFixture("invoice-zero.json"),"invoices",invoiceMapper);
+        given().auth().oauth2(token).header("Idempotency-Key","no-pdf").post(emailUrl(noPdf)).then().statusCode(409)
+                .body("code",equalTo("ARTIFACTS_NOT_READY"));
+        runRide(noPdf,rideRenderer);
+        given().auth().oauth2(token).header("Idempotency-Key","submitted").contentType("application/json")
+                .body("{\"recipient\":\"different@example.invalid\"}").post(emailUrl(noPdf)).then().statusCode(422);
+        given().auth().oauth2(token).post(emailUrl(noPdf)).then().statusCode(400).body("code",equalTo("IDEMPOTENCY_KEY_REQUIRED"));
+        var missing=invoiceFixture("invoice-zero.json");((ObjectNode)missing.get("buyer")).remove("email");
+        var noEmail=authorizeMapped(token,missing,"invoices",invoiceMapper);runRide(noEmail,rideRenderer);
+        given().auth().oauth2(token).header("Idempotency-Key","missing").post(emailUrl(noEmail)).then().statusCode(422)
+                .body("code",equalTo("RECIPIENT_EMAIL_UNAVAILABLE"));
+        var invalid=invoiceFixture("invoice-zero.json");
+        ((ObjectNode)invalid.get("buyer")).put("email","one@example.invalid,two@example.invalid");
+        var bad=authorizeMapped(token,invalid,"invoices",invoiceMapper);runRide(bad,rideRenderer);
+        given().auth().oauth2(token).header("Idempotency-Key","invalid").post(emailUrl(bad)).then().statusCode(422)
+                .body("code",equalTo("RECIPIENT_EMAIL_UNAVAILABLE"));
+        var multiple=authorizeMapped(token,invoiceFixture("dispatch-guide.json"),"dispatch-guides",guideMapper);
+        runRide(multiple,rideRenderer);
+        given().auth().oauth2(token).header("Idempotency-Key","multiple").post(emailUrl(multiple)).then().statusCode(422)
+                .body("code",equalTo("RECIPIENT_EMAIL_UNAVAILABLE"));
+        assertEquals(0,countTenantRows("billing.email_deliveries"));assertEquals(0,mailbox.getTotalMessagesSent());
+    }
+
+    @Test void emailRetriesOnlyProvenPreHandoffAndPreservesArtifactsOnAmbiguityAndExhaustion()throws Throwable{
+        String token=OidcTokens.token(tenant,"billing-writer","valid");
+        var doc=authorizeMapped(token,invoiceFixture("invoice-zero.json"),"invoices",invoiceMapper);runRide(doc,rideRenderer);
+        byte[] xml=artifact(doc,AUTHORIZED_XML),pdf=artifact(doc,RIDE_PDF);mailbox.clear();
+        var delivery=email(doc,requestEmail(token,doc,"retry"));
+        var attempts=new AtomicInteger();var observed=new ArrayList<String>();
+        EmailTransport retried=payload->{
+            observed.add(payload.messageId());
+            if(attempts.incrementAndGet()==1)return Uni.createFrom().item(
+                    QuarkusEmailTransport.classify(new ConnectException("synthetic pre-connect")));
+            return emailTransport.send(payload);
+        };
+        runEmail(delivery,retried,5);
+        var queued=email(doc,delivery.id());
+        assertEquals(EmailDelivery.Status.QUEUED,queued.status());assertEquals(1,queued.attempts());assertNull(queued.sendToken());
+        assertEquals(0,mailbox.getTotalMessagesSent());
+        var retry=lookupJob(delivery.jobId());assertEquals(JobStatus.QUEUED,retry.status());
+        assertEquals(clock.instant().plusSeconds(5),retry.dueAt());clock.advance(Duration.ofSeconds(5));
+        runEmail(queued,retried,5);
+        var sent=email(doc,delivery.id());assertEquals(EmailDelivery.Status.SENT,sent.status());
+        assertEquals(2,sent.attempts());assertEquals(List.of(delivery.messageId(),delivery.messageId()),observed);
+        assertEquals(1,mailbox.getTotalMessagesSent());
+        var ambiguous=email(doc,requestEmail(token,doc,"ambiguous"));
+        assertNotEquals(delivery.id(),ambiguous.id());assertNotEquals(delivery.messageId(),ambiguous.messageId());
+        runEmail(ambiguous,payload->Uni.createFrom().failure(new IOException("synthetic connection loss")),5);
+        var review=email(doc,ambiguous.id());assertEquals(EmailDelivery.Status.REVIEW_REQUIRED,review.status());
+        assertEquals(1,review.attempts());assertEquals(JobStatus.COMPLETED,lookupJob(review.jobId()).status());
+        assertEquals(ambiguous.id(),requestEmail(token,doc,"ambiguous"));
+        assertEquals(2,countJobs(doc.identity().id(),EMAIL_DELIVERY));
+        var exhausted=email(doc,requestEmail(token,doc,"exhaust"));
+        EmailTransport never=payload->Uni.createFrom().item(EmailTransport.Outcome.TRANSIENT_PRE_HANDOFF);
+        runEmail(exhausted,never,2);clock.advance(Duration.ofSeconds(5));runEmail(exhausted,never,2);
+        var failed=email(doc,exhausted.id());assertEquals(EmailDelivery.Status.FAILED,failed.status());
+        assertEquals(2,failed.attempts());assertEquals(JobStatus.EXHAUSTED,lookupJob(failed.jobId()).status());
+        assertEquals(AUTHORIZED,document(doc).state());assertArrayEquals(xml,artifact(doc,AUTHORIZED_XML));
+        assertArrayEquals(pdf,artifact(doc,RIDE_PDF));assertEquals(1,mailbox.getTotalMessagesSent());
+        assertEquals(EmailTransport.Outcome.AMBIGUOUS,QuarkusEmailTransport.classify(new IOException("synthetic")));
+        assertEquals(1,sri.receptions.get());assertEquals(1,sri.lookups.get());
+    }
+
+    @Test void emailReclaimedMarkedHandoffGoesToReviewWithoutSecondTransportCall()throws Throwable{
+        String token=OidcTokens.token(tenant,"billing-writer","valid");
+        var doc=authorizeMapped(token,invoiceFixture("invoice-zero.json"),"invoices",invoiceMapper);runRide(doc,rideRenderer);
+        mailbox.clear();
+        var delivery=email(doc,requestEmail(token,doc,"recover"));adjustEmailClock(delivery);
+        var claims=VertxContextSupport.subscribeAndAwait(()->jobs.claimDue(Set.of(EMAIL_DELIVERY),clock.instant(),LEASE,1000));
+        var mine=claims.stream().filter(j->j.id().equals(delivery.jobId())).findFirst().orElseThrow();
+        for(var otherJob:claims)if(!otherJob.id().equals(mine.id()))
+            assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.complete(otherJob,clock.instant())));
+        var original=new EmailWorker(emails,documents,artifacts,jobs,emailTransport,tx,clock,true);
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->original.authorizeSend(mine)));
+        assertEquals(mine.claimToken(),email(doc,delivery.id()).sendToken());
+        // Crash after the durable marker, before any definitive SMTP result.
+        clock.advance(Duration.ofSeconds(61));
+        var calls=new AtomicInteger();
+        runEmail(delivery,payload->{calls.incrementAndGet();return Uni.createFrom().item(EmailTransport.Outcome.ACCEPTED);},5);
+        var recovered=email(doc,delivery.id());assertEquals(EmailDelivery.Status.REVIEW_REQUIRED,recovered.status());
+        assertEquals(1,recovered.attempts());assertEquals(0,calls.get());assertEquals(0,mailbox.getTotalMessagesSent());
+        assertEquals(JobStatus.COMPLETED,lookupJob(recovered.jobId()).status());
+        assertFalse(VertxContextSupport.subscribeAndAwait(()->original.authorizeSend(mine)));
+        assertEquals(AUTHORIZED,document(doc).state());
+    }
+
+    private static String emailUrl(FiscalDocument doc){return "/api/v1/documents/"+doc.identity().id()+"/email-deliveries";}
+    private UUID requestEmail(String token,FiscalDocument doc,String key){
+        var response=given().auth().oauth2(token).header("Idempotency-Key",key).post(emailUrl(doc)).then()
+                .statusCode(202).body("documentId",equalTo(doc.identity().id().toString())).extract().response();
+        UUID id=UUID.fromString(response.jsonPath().getString("id"));
+        assertEquals(emailUrl(doc)+"/"+id,URI.create(response.getHeader("Location")).getPath());return id;
+    }
+    private EmailDelivery email(FiscalDocument doc,UUID id)throws Throwable{
+        return VertxContextSupport.subscribeAndAwait(()->emails.findDelivery(tenant,doc.identity().id(),id)).orElseThrow();
+    }
+    private void adjustEmailClock(EmailDelivery delivery){
+        if(clock.instant().isBefore(delivery.createdAt()))clock.advance(Duration.between(clock.instant(),delivery.createdAt()).plusSeconds(1));
+    }
+    private void runEmail(EmailDelivery target,EmailTransport transport,int maxFailures)throws Throwable{
+        adjustEmailClock(target);
+        var worker=new EmailWorker(emails,documents,artifacts,jobs,transport,tx,clock,true);
+        var scoped=new JobHandler(){
+            @Override public JobKind kind(){return EMAIL_DELIVERY;}
+            @Override public Uni<Result> handle(BillingJob claim){
+                return claim.tenantId().equals(tenant)&&claim.id().equals(target.jobId())?
+                        worker.handle(claim):Uni.createFrom().item(new Completed());
+            }
+        };
+        var runner=new JobRunner(jobs,clock,1000,LEASE,maxFailures,Duration.ofSeconds(5),Duration.ofMinutes(5));
+        VertxContextSupport.subscribeAndAwait(()->runner.runBatch(List.of(scoped)));
     }
 
     private FiscalDocument authorizeMapped(String token,ObjectNode input,String route,FiscalWireMapper mapper)throws Throwable{

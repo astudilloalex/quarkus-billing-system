@@ -94,6 +94,11 @@ curl -fsS http://127.0.0.1:9000/q/health/ready
 ./scripts/local/containers.sh restart
 ```
 
+Optional [explicit email delivery](email-delivery.md) is disabled in newly
+generated local stack settings. The disposable test profile always uses the
+Quarkus mock mailbox; no external mail is part of the walkthrough. Configure real SMTP only in a separate
+operator-approved deployment.
+
 Shutdown stops new scheduler batches; unfinished claims remain in PostgreSQL
 and are recovered by lease expiry/token fencing. The app never resets leases
 on startup. Health command is the small JRE-only HealthProbe class.

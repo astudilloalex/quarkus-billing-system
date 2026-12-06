@@ -206,7 +206,12 @@ separate operator action. The [parity matrix](migration-coverage.md) states
 intentional scope decisions. In addition to the five core routes, optional
 #32 adds POST /purchase-settlements with its own [supplier fixture and
 mapping](purchase-settlements.md); the original type-03 schema and complete
-unsigned/signed fixture are verified. #33 and #34 are separately tracked extensions.
+unsigned/signed fixture are verified. Optional #33 provides [explicit email delivery](email-delivery.md)
+after authorization and RIDE generation. Send an empty POST
+`/api/v1/documents/{id}/email-deliveries`
+with a unique Idempotency-Key, then GET the receipt Location. The linked guide
+provides copyable curl commands, relay settings and mock-only tests.
+#34 is separately tracked.
 
 
 ### Recorded packaged check

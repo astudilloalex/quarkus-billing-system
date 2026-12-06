@@ -23,6 +23,7 @@ dependencies {
     implementation("io.quarkus:quarkus-flyway")
     implementation("io.quarkus:quarkus-scheduler")
     implementation("io.quarkus:quarkus-qute")
+    implementation("io.quarkus:quarkus-mailer")
     implementation("com.github.librepdf:openpdf-html:3.0.5")
     implementation("com.google.zxing:core:3.5.4")
     implementation("org.apache.httpcomponents.client5:httpclient5")
