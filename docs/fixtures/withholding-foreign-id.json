@@ -1,0 +1,50 @@
+{
+  "issuerId": "00000000-0000-4000-8000-000000000010",
+  "emissionPointId": "00000000-0000-4000-8000-000000000012",
+  "issueDate": "2025-02-07",
+  "withheldParty": {
+    "identificationTypeCode": "08",
+    "identificationNumber": "EXT000001",
+    "legalName": "Synthetic foreign entity with local establishment",
+    "subjectTypeCode": "02"
+  },
+  "fiscalPeriod": "2025-02",
+  "relatedParty": false,
+  "supportingDocuments": [
+    {
+      "supportCode": "01",
+      "typeCode": "01",
+      "number": "001-002-000000321",
+      "issueDate": "2025-02-05",
+      "subtotal": 100.0,
+      "total": 115.0,
+      "paymentLocationCode": "01",
+      "paymentMethodCode": "01",
+      "taxes": [
+        {
+          "taxCode": "2",
+          "rateCode": "4",
+          "rate": 15,
+          "taxableBase": 100.0,
+          "amount": 15.0
+        }
+      ],
+      "withholdings": [
+        {
+          "taxTypeCode": "2",
+          "withholdingCode": "1",
+          "taxableBase": 6.0,
+          "rate": 30,
+          "amount": 1.8
+        },
+        {
+          "taxTypeCode": "2",
+          "withholdingCode": "2",
+          "taxableBase": 9.0,
+          "rate": 70,
+          "amount": 6.3
+        }
+      ]
+    }
+  ]
+}

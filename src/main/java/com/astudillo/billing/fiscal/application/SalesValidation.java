@@ -41,8 +41,9 @@ public class SalesValidation {
         public Map<String,Object> snapshot(){return values("methodCode",methodCode,"amount",amount,"term",term,"timeUnit",timeUnit);}
     }
 
-    public Uni<Party> party(FiscalFields fields,DocumentType type,FiscalIdentification.Party role,LocalDate date){
-        fields.only("identificationTypeCode","identificationNumber","legalName","address","email","phone");
+    public Uni<Party> party(FiscalFields fields,DocumentType type,FiscalIdentification.Party role,LocalDate date,String... conditionalFields){
+        var allowed=new ArrayList<>(List.of("identificationTypeCode","identificationNumber","legalName","address","email","phone"));
+        allowed.addAll(List.of(conditionalFields));fields.only(allowed.toArray(String[]::new));
         String code=fields.code("identificationTypeCode","[0-9]{2}",2);
         String number=fields.text("identificationNumber",20),name=fields.text("legalName",300);
         String address=fields.optionalText("address",300),email=fields.optionalText("email",254),phone=fields.optionalText("phone",30);
@@ -66,9 +67,12 @@ public class SalesValidation {
     }
 
     public Uni<List<ExactAmounts.TaxInput>> taxes(FiscalFields root,String member,LocalDate date){
+        return taxes(root,member,date,1);
+    }
+    public Uni<List<ExactAmounts.TaxInput>> taxes(FiscalFields root,String member,LocalDate date,int maximum){
         var result=new ArrayList<ExactAmounts.TaxInput>();
         Uni<Void> work=Uni.createFrom().voidItem();
-        for(var field:root.objects(member,1,1)){
+        for(var field:root.objects(member,1,maximum)){
             field.only("taxCode","rateCode","rate","taxableBase","amount");
             String family=field.code("taxCode","[0-9]",1),code=field.code("rateCode","[0-9]{1,4}",4);
             var rate=field.decimal("rate",2,2,false);var base=field.money("taxableBase");var amount=field.money("amount");
