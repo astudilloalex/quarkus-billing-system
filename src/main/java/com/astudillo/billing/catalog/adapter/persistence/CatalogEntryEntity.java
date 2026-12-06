@@ -24,8 +24,10 @@ public class CatalogEntryEntity {
     @Column(name = "source_section") public String sourceSection;
     @Column(name = "application_data") public boolean applicationData;
 
+    @Column(name = "rate_options") public String rateOptions;
+
     CatalogEntry toDomain() {
         return new CatalogEntry(id, catalog, parentCode, taxFamily, code, description, percentage,
-                classification, effectiveFrom, effectiveUntil, sourceUrl, sourceRevision, sourceSection, applicationData);
+                classification, effectiveFrom, effectiveUntil, sourceUrl, sourceRevision, sourceSection, applicationData, rateOptions);
     }
 }
