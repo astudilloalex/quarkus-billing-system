@@ -1,0 +1,24 @@
+{
+  "issuerId": "00000000-0000-4000-8000-000000000010",
+  "emissionPointId": "00000000-0000-4000-8000-000000000012",
+  "issueDate": "2026-04-08",
+  "buyer": {
+    "identificationTypeCode": "05",
+    "identificationNumber": "0100000000",
+    "legalName": "Synthetic Buyer",
+    "email": "buyer@example.invalid"
+  },
+  "modifiedDocument": {
+    "typeCode": "01",
+    "number": "001-002-000000123",
+    "issueDate": "2026-04-02"
+  },
+  "reasons": [
+    {"description": "Charge adjustment A", "amount": 10.10},
+    {"description": "Charge adjustment B", "amount": 2.20}
+  ],
+  "taxes": [
+    {"taxCode": "2", "rateCode": "0", "rate": 0, "taxableBase": 12.30, "amount": 0.00}
+  ],
+  "additionalFields": [{"name": "Charge reference", "value": "Local fixture"}]
+}

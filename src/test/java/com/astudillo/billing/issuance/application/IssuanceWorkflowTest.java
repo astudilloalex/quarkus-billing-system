@@ -11,6 +11,7 @@ import com.astudillo.billing.issuance.domain.IssuanceMetadata.*;
 import com.astudillo.billing.issuer.application.IssuerRepository;
 import com.astudillo.billing.invoice.adapter.xml.InvoiceWireMapper;
 import com.astudillo.billing.creditnote.adapter.xml.CreditNoteWireMapper;
+import com.astudillo.billing.debitnote.adapter.xml.DebitNoteWireMapper;
 import com.astudillo.billing.signature.application.FiscalSigner;
 import com.astudillo.billing.xml.application.FiscalXml;
 import com.astudillo.billing.xml.adapter.VerifiedWireFixture;
@@ -93,6 +94,7 @@ class IssuanceWorkflowTest {
     @Inject ObjectMapper json;
     @Inject InvoiceWireMapper invoiceMapper;
     @Inject CreditNoteWireMapper creditMapper;
+    @Inject DebitNoteWireMapper debitMapper;
     @Inject Instance<FiscalWireMapper> wireMappers;
     @Inject FiscalSigner fiscalSigner;
     @Inject IssuancePreparation realPreparation;
@@ -912,6 +914,64 @@ class IssuanceWorkflowTest {
         assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.CREDIT_NOTE,SriEnvironment.TEST))));
         given().accept("application/json").get("/q/openapi").then().statusCode(200)
                 .body("paths.'/api/v1/credit-notes'.post.requestBody.content.'application/json'.example.modifiedDocument.number",equalTo("001-002-000000123"));
+    }
+
+    @Test void debitNotesPreserveOrderedReasonsAndApplyDocumentTaxExactlyOnce()throws Throwable{
+        String route="/api/v1/debit-notes",token=OidcTokens.token(tenant,"billing-writer","valid");
+        var body=invoiceFixture("debit-note-zero.json");String key="debit-"+UUID.randomUUID();
+        var accepted=postFiscalDocument(token,key,body,route);
+        assertEquals(DocumentType.DEBIT_NOTE,accepted.identity().series().documentType());
+        assertEquals("05",accepted.identity().accessKey().substring(8,10));assertEquals("000000001",accepted.identity().sequence());
+        var xml=xmlDocument(VerifiedWireFixture.serialize(accepted,debitMapper));
+        assertEquals("notaDebito",xml.getDocumentElement().getTagName());assertEquals("1.0.0",xml.getDocumentElement().getAttribute("version"));
+        assertEquals("12.30",xmlText(xml,"totalSinImpuestos"));assertEquals("12.30",xmlText(xml,"valorTotal"));
+        assertEquals("001-002-000000123",xmlText(xml,"numDocModificado"));assertEquals("02/04/2026",xmlText(xml,"fechaEmisionDocSustento"));
+        var reasons=xml.getElementsByTagName("motivo");assertEquals(2,reasons.getLength());
+        assertEquals("Charge adjustment A",elementText((org.w3c.dom.Element)reasons.item(0),"razon"));
+        assertEquals("10.10",elementText((org.w3c.dom.Element)reasons.item(0),"valor"));
+        assertEquals("Charge adjustment B",elementText((org.w3c.dom.Element)reasons.item(1),"razon"));
+        assertEquals("2.20",elementText((org.w3c.dom.Element)reasons.item(1),"valor"));
+        assertEquals(1,xml.getElementsByTagName("impuesto").getLength());assertEquals(0,xml.getElementsByTagName("pago").getLength());
+        assertEquals(accepted.identity().id(),postFiscalDocument(token,key,body,route).identity().id());
+        assertEquals(1,countJobs(accepted.identity().id(),ISSUANCE));assertEquals(1,countTenantDocuments());
+        var site=VertxContextSupport.subscribeAndAwait(()->locations.resolvePoint(tenant,point)).orElseThrow();
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.INVOICE,SriEnvironment.TEST))));
+        runMappedDocument(accepted,debitMapper);assertEquals(RECEIVED,document(accepted).state());
+        String record=authorizationRecord("AUTORIZADO",accepted,artifact(accepted,SIGNED_XML));
+        sri.lookupResponse.set(queried->authorizationReply(queried,record));runLookup(accepted,DEFAULT_LOOKUP,5);
+        assertEquals(AUTHORIZED,document(accepted).state());assertEquals(1,authorizedArtifactCount(accepted));
+        assertEquals(1,sri.receptions.get());
+
+        var taxed=postFiscalDocument(token,"taxed-debit-"+UUID.randomUUID(),invoiceFixture("debit-note-taxable.json"),route);
+        assertEquals("000000002",taxed.identity().sequence());assertEquals("07/02/2025",
+                xmlText(xmlDocument(VerifiedWireFixture.serialize(taxed,debitMapper)),"fechaEmisionDocSustento"));
+        var taxXml=xmlDocument(VerifiedWireFixture.serialize(taxed,debitMapper));
+        assertEquals("12.30",xmlText(taxXml,"totalSinImpuestos"));assertEquals("14.15",xmlText(taxXml,"valorTotal"));
+        var tax=(org.w3c.dom.Element)taxXml.getElementsByTagName("impuesto").item(0);
+        assertEquals("4",elementText(tax,"codigoPorcentaje"));assertEquals("15.00",elementText(tax,"tarifa"));
+        assertEquals("12.30",elementText(tax,"baseImponible"));assertEquals("1.85",elementText(tax,"valor"));
+        runMappedDocument(taxed,debitMapper);assertEquals(RECEIVED,document(taxed).state());
+        assertEquals(2,sri.receptions.get());assertEquals(2,countTenantDocuments());
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.INVOICE,SriEnvironment.TEST))));
+    }
+
+    @Test void invalidDebitReasonsReferencesAndTaxNeverAllocate()throws Throwable{
+        String route="/api/v1/debit-notes",token=OidcTokens.token(tenant,"billing-writer","valid");
+        var body=invoiceFixture("debit-note-zero.json");
+        var empty=body.deepCopy();empty.putArray("reasons");assertFiscalError(token,empty,422,"reasons",route);
+        var amount=body.deepCopy();((ObjectNode)amount.path("reasons").get(0)).put("amount",-1);
+        assertFiscalError(token,amount,422,"reasons[0].amount",route);
+        var tax=body.deepCopy();((ObjectNode)tax.path("taxes").get(0)).put("rateCode","9999");
+        assertFiscalError(token,tax,422,"taxes[0].rateCode",route);
+        var number=body.deepCopy();((ObjectNode)number.path("modifiedDocument")).put("number","001-002-000");
+        assertFiscalError(token,number,422,"modifiedDocument.number",route);
+        var base=body.deepCopy();((ObjectNode)base.path("taxes").get(0)).put("taxableBase",new BigDecimal("12.31"));
+        assertFiscalError(token,base,422,"taxes[0].taxableBase",route);
+        assertEquals(0,countTenantDocuments());assertEquals(0,countTenantJobs());assertEquals(0,countTenantRows("billing.issuance_keys"));
+        var site=VertxContextSupport.subscribeAndAwait(()->locations.resolvePoint(tenant,point)).orElseThrow();
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.DEBIT_NOTE,SriEnvironment.TEST))));
+        given().accept("application/json").get("/q/openapi").then().statusCode(200)
+                .body("paths.'/api/v1/debit-notes'.post.requestBody.content.'application/json'.example.reasons[0].description",equalTo("Charge adjustment A"));
     }
 
     private ObjectNode invoiceFixture(String name)throws IOException{
