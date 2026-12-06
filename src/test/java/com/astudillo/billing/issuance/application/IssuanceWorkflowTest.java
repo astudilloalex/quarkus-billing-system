@@ -17,7 +17,7 @@ import com.astudillo.billing.withholding.adapter.xml.WithholdingWireMapper;
 import com.astudillo.billing.dispatchguide.adapter.xml.DispatchGuideWireMapper;
 import com.astudillo.billing.signature.application.FiscalSigner;
 import com.astudillo.billing.xml.application.FiscalXml;
-import com.astudillo.billing.xml.adapter.UnvalidatedWireFixture;
+import com.astudillo.billing.xml.adapter.VerifiedWireFixture;
 import com.astudillo.billing.xml.adapter.FiscalXmlAdapter;
 import com.astudillo.billing.xml.adapter.FiscalWireMapper;
 import jakarta.enterprise.inject.Instance;
@@ -131,7 +131,7 @@ class IssuanceWorkflowTest {
 
     @BeforeEach void setup()throws Throwable {
         tenant=UUID.randomUUID();other=UUID.randomUUID();issuer=UUID.randomUUID();point=UUID.randomUUID();
-        taxId="01"+String.format(Locale.ROOT,"%011d",new SecureRandom().nextLong(100_000_000_000L));
+        taxId="01"+String.format(Locale.ROOT,"%08d",new SecureRandom().nextLong(100_000_000L))+"001";
         caller=new CallerContext(tenant,"fixture-writer",Set.of("billing-writer"));
         var now=Instant.now().truncatedTo(ChronoUnit.MICROS);
         VertxContextSupport.subscribeAndAwait(()->tenants.addTenant(new Tenant(tenant,"Synthetic issuance",true)));
@@ -244,6 +244,34 @@ class IssuanceWorkflowTest {
         var accepted=accept(command("12.50"),key,validator());
         assertEquals("000000001",accepted.identity().sequence());
         run();
+    }
+
+    @Test void incompatibleFiscalIssuerRucIsRejectedBeforeNumberOrEnqueue()throws Throwable {
+        UUID badIssuer=UUID.randomUUID(),badEstablishment=UUID.randomUUID(),badPoint=UUID.randomUUID();
+        var now=Instant.now().truncatedTo(ChronoUnit.MICROS);
+        // Master identity accepts a 13-digit configured value; the selected
+        // fiscal schema separately requires the issuer's final 001.
+        VertxContextSupport.subscribeAndAwait(()->issuers.insert(new Issuer(badIssuer,tenant,"0100000000002","Synthetic incompatible issuer",
+                null,"Cuenca",true,null,null,false,SriEnvironment.TEST,RecordStatus.ACTIVE,now,now)));
+        VertxContextSupport.subscribeAndAwait(()->locations.insertEstablishment(new Establishment(badEstablishment,tenant,badIssuer,
+                "010","Fixture address",RecordStatus.ACTIVE,now,now)));
+        VertxContextSupport.subscribeAndAwait(()->locations.insertPoint(new EmissionPoint(badPoint,tenant,badEstablishment,"001",null,
+                RecordStatus.ACTIVE,now,now)));
+        byte[] material=Files.readAllBytes(archive);char[] password=PASSWORD.toCharArray();
+        try{VertxContextSupport.subscribeAndAwait(()->protector.protect(tenant,badIssuer,UUID.randomUUID(),material,password)
+                .chain(certificates::replace));}
+        finally{Arrays.fill(material,(byte)0);Arrays.fill(password,'\0');}
+        var command=new IssuanceCommand(badIssuer,badPoint,DocumentType.INVOICE,LocalDate.of(2025,2,7),Map.of("amount",new BigDecimal("12.50")));
+        String key="bad-issuer-"+UUID.randomUUID();
+        var failure=assertThrows(UseCaseFailure.class,()->VertxContextSupport.subscribeAndAwait(()->
+                service.accept(caller,command,key,validator(),Duration.ZERO)));
+        assertEquals("FISCAL_VALIDATION_FAILED",failure.code());
+        assertEquals("issuerId",failure.errors().getFirst().field());
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->issuance.findKey(tenant,badIssuer,DocumentType.INVOICE,
+                CommandFingerprint.keyDigest(key))).isEmpty());
+        var site=VertxContextSupport.subscribeAndAwait(()->locations.resolvePoint(tenant,badPoint)).orElseThrow();
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.INVOICE,SriEnvironment.TEST))));
+        assertEquals(0,countTenantDocuments());assertEquals(0,countTenantJobs());assertEquals(0,sri.receptions.get());
     }
 
     @Test void processLossAfterUncertainReceptionDoesNotTransmitAgain()throws Throwable {
@@ -732,19 +760,8 @@ class IssuanceWorkflowTest {
         var productionSeries=FiscalSeries.from(site,DocumentType.INVOICE,SriEnvironment.PRODUCTION);
         String url="/api/v1/invoices/preview";
 
-        // The real production adapter fails closed until the actual fiscal
-        // XSD ZIP is received. Do not report this as an XSD-valid preview.
-        given().auth().oauth2(token).contentType("application/json").body(json.writeValueAsString(body))
-                .post(url).then().statusCode(503).body("code",equalTo("FISCAL_CONTRACT_UNAVAILABLE"));
-        // Test the successful HTTP flow and actual wire mapping independently
-        // from the unavailable official resource. This override is test-only.
-        var fixtureXml=new UnvalidatedWireFixture(invoiceMapper);
-        QuarkusMock.installMockForType(new FiscalXmlAdapter(wireMappers,false,Optional.empty()){
-            @Override public Uni<Prepared> prepare(FiscalDocument doc){return fixtureXml.prepare(doc);}
-            @Override public Uni<Validation> validate(DocumentType type,String version,byte[] bytes,Stage stage){
-                return fixtureXml.validate(type,version,bytes,stage);
-            }
-        },FiscalXmlAdapter.class);
+        // The actual production XML adapter compiles and validates the
+        // original factura 1.1.0 schema. No test-only preview override.
         QuarkusMock.installMockForType(sri.gateway,SriGateway.class);
         byte[] first=given().auth().oauth2(token).contentType("application/json").body(json.writeValueAsString(body))
                 .post(url).then().statusCode(200).contentType("application/xml").extract().asByteArray();
@@ -796,7 +813,7 @@ class IssuanceWorkflowTest {
         assertEquals(DocumentType.INVOICE,accepted.identity().series().documentType());
         var data=accepted.snapshot().fiscalData();
         assertEquals(new BigDecimal("34.00"),data.get("subtotal"));assertEquals(new BigDecimal("35.50"),data.get("total"));
-        byte[] bytes=UnvalidatedWireFixture.serialize(accepted,invoiceMapper);
+        byte[] bytes=VerifiedWireFixture.serialize(accepted,invoiceMapper);
         var xml=xmlDocument(bytes);
         assertEquals("34.00",xmlText(xml,"totalSinImpuestos"));assertEquals("35.50",xmlText(xml,"importeTotal"));
         var grouped=xml.getElementsByTagName("totalImpuesto");assertEquals(2,grouped.getLength());
@@ -813,12 +830,15 @@ class IssuanceWorkflowTest {
         var changed=body.deepCopy();((ObjectNode)changed.path("lines").get(0)).put("unitPrice",new BigDecimal("13"));
         given().auth().oauth2(token).contentType("application/json").header("Idempotency-Key",key)
                 .body(json.writeValueAsString(changed)).post("/api/v1/invoices").then().statusCode(409).body("code",equalTo("IDEMPOTENCY_CONFLICT"));
-        // The real production preparation bridge must not bypass the missing
-        // official fiscal schema, even after acceptance and mapper selection.
-        var productionWorker=new IssuanceWorker(coordinator,realPreparation,sri.gateway);
-        VertxContextSupport.subscribeAndAwait(()->runner.runBatch(List.of(productionWorker)));
-        assertEquals(REVIEW_REQUIRED,document(accepted).state());assertEquals(ReviewReason.PREPARATION_UNAVAILABLE,metadata(accepted).reviewReason());
-        assertEquals(0,sri.receptions.get());assertEquals(0,countTenantRows("billing.fiscal_artifacts"));
+        // Run the actual schema/map/sign/validate worker with only a
+        // local SOAP transport, and compare the retained exact bytes.
+        runMappedInvoice(accepted);
+        assertEquals(RECEIVED,document(accepted).state());
+        assertEquals(1,sri.receptions.get());assertEquals(2,countTenantRows("billing.fiscal_artifacts"));
+        assertArrayEquals(bytes,artifact(accepted,UNSIGNED_XML));
+        assertArrayEquals(artifact(accepted,SIGNED_XML),sri.lastReceipt());
+        byte[] signed=artifact(accepted,SIGNED_XML);
+        VertxContextSupport.subscribeAndAwait(()->realPreparation.validateSigned(accepted,signed));
     }
 
     @Test void invalidInvoiceAmountsCodesAndTypesFailBeforeNumberingOrEnqueue()throws Throwable{
@@ -852,7 +872,7 @@ class IssuanceWorkflowTest {
         var accepted=postFiscalDocument(token,key,body,route);
         assertEquals(DocumentType.CREDIT_NOTE,accepted.identity().series().documentType());
         assertEquals("04",accepted.identity().accessKey().substring(8,10));assertEquals("000000001",accepted.identity().sequence());
-        var xml=xmlDocument(UnvalidatedWireFixture.serialize(accepted,creditMapper));
+        var xml=xmlDocument(VerifiedWireFixture.serialize(accepted,creditMapper));
         assertEquals("notaCredito",xml.getDocumentElement().getTagName());assertEquals("1.1.0",xml.getDocumentElement().getAttribute("version"));
         assertEquals("19.00",xmlText(xml,"totalSinImpuestos"));assertEquals("19.00",xmlText(xml,"valorModificacion"));
         assertEquals("1.00",xmlText(xml,"descuento"));assertEquals("01",xmlText(xml,"codDocModificado"));
@@ -875,7 +895,7 @@ class IssuanceWorkflowTest {
         // itself is later; no current-rate substitution or local invoice lookup.
         var taxed=postFiscalDocument(token,"taxed-credit-"+UUID.randomUUID(),invoiceFixture("credit-note-taxable.json"),route);
         assertEquals("000000002",taxed.identity().sequence());
-        var taxXml=xmlDocument(UnvalidatedWireFixture.serialize(taxed,creditMapper));
+        var taxXml=xmlDocument(VerifiedWireFixture.serialize(taxed,creditMapper));
         assertEquals("19.00",xmlText(taxXml,"totalSinImpuestos"));assertEquals("21.85",xmlText(taxXml,"valorModificacion"));
         assertEquals("4",xmlText(taxXml,"codigoPorcentaje"));assertEquals("15.00",xmlText(taxXml,"tarifa"));
         assertEquals("2.85",elementText((org.w3c.dom.Element)taxXml.getElementsByTagName("totalImpuesto").item(0),"valor"));
@@ -913,7 +933,7 @@ class IssuanceWorkflowTest {
         var accepted=postFiscalDocument(token,key,body,route);
         assertEquals(DocumentType.DEBIT_NOTE,accepted.identity().series().documentType());
         assertEquals("05",accepted.identity().accessKey().substring(8,10));assertEquals("000000001",accepted.identity().sequence());
-        var xml=xmlDocument(UnvalidatedWireFixture.serialize(accepted,debitMapper));
+        var xml=xmlDocument(VerifiedWireFixture.serialize(accepted,debitMapper));
         assertEquals("notaDebito",xml.getDocumentElement().getTagName());assertEquals("1.0.0",xml.getDocumentElement().getAttribute("version"));
         assertEquals("12.30",xmlText(xml,"totalSinImpuestos"));assertEquals("12.30",xmlText(xml,"valorTotal"));
         assertEquals("001-002-000000123",xmlText(xml,"numDocModificado"));assertEquals("02/04/2026",xmlText(xml,"fechaEmisionDocSustento"));
@@ -935,8 +955,8 @@ class IssuanceWorkflowTest {
 
         var taxed=postFiscalDocument(token,"taxed-debit-"+UUID.randomUUID(),invoiceFixture("debit-note-taxable.json"),route);
         assertEquals("000000002",taxed.identity().sequence());assertEquals("07/02/2025",
-                xmlText(xmlDocument(UnvalidatedWireFixture.serialize(taxed,debitMapper)),"fechaEmisionDocSustento"));
-        var taxXml=xmlDocument(UnvalidatedWireFixture.serialize(taxed,debitMapper));
+                xmlText(xmlDocument(VerifiedWireFixture.serialize(taxed,debitMapper)),"fechaEmisionDocSustento"));
+        var taxXml=xmlDocument(VerifiedWireFixture.serialize(taxed,debitMapper));
         assertEquals("12.30",xmlText(taxXml,"totalSinImpuestos"));assertEquals("14.15",xmlText(taxXml,"valorTotal"));
         var tax=(org.w3c.dom.Element)taxXml.getElementsByTagName("impuesto").item(0);
         assertEquals("4",elementText(tax,"codigoPorcentaje"));assertEquals("15.00",elementText(tax,"tarifa"));
@@ -972,7 +992,7 @@ class IssuanceWorkflowTest {
         assertEquals(DocumentType.WITHHOLDING_CERTIFICATE,accepted.identity().series().documentType());
         assertEquals("07",accepted.identity().accessKey().substring(8,10));
         assertEquals(new BigDecimal("15.60"),accepted.snapshot().fiscalData().get("totalWithheld"));
-        var xml=xmlDocument(UnvalidatedWireFixture.serialize(accepted,withholdingMapper));
+        var xml=xmlDocument(VerifiedWireFixture.serialize(accepted,withholdingMapper));
         assertEquals("comprobanteRetencion",xml.getDocumentElement().getTagName());assertEquals("2.0.0",xml.getDocumentElement().getAttribute("version"));
         assertEquals("02/2025",xmlText(xml,"periodoFiscal"));assertEquals("NO",xmlText(xml,"parteRel"));
         assertEquals("04",xmlText(xml,"tipoIdentificacionSujetoRetenido"));assertEquals(0,xml.getElementsByTagName("tipoSujetoRetenido").getLength());
@@ -998,7 +1018,7 @@ class IssuanceWorkflowTest {
         assertEquals(1,countJobs(accepted.identity().id(),ISSUANCE));assertEquals(1,sri.receptions.get());
 
         var foreign=postFiscalDocument(token,"foreign-id-withholding-"+UUID.randomUUID(),invoiceFixture("withholding-foreign-id.json"),route);
-        var foreignXml=xmlDocument(UnvalidatedWireFixture.serialize(foreign,withholdingMapper));
+        var foreignXml=xmlDocument(VerifiedWireFixture.serialize(foreign,withholdingMapper));
         assertEquals("08",xmlText(foreignXml,"tipoIdentificacionSujetoRetenido"));assertEquals("02",xmlText(foreignXml,"tipoSujetoRetenido"));
         assertEquals("EXT000001",xmlText(foreignXml,"identificacionSujetoRetenido"));
         assertEquals(1,foreignXml.getElementsByTagName("docSustento").getLength());assertEquals("01",xmlText(foreignXml,"pagoLocExt"));
@@ -1043,7 +1063,7 @@ class IssuanceWorkflowTest {
         var accepted=postFiscalDocument(token,key,body,route);
         assertEquals(DocumentType.DISPATCH_GUIDE,accepted.identity().series().documentType());
         assertEquals("0804202606",accepted.identity().accessKey().substring(0,10));
-        var xml=xmlDocument(UnvalidatedWireFixture.serialize(accepted,guideMapper));
+        var xml=xmlDocument(VerifiedWireFixture.serialize(accepted,guideMapper));
         assertEquals("guiaRemision",xml.getDocumentElement().getTagName());assertEquals("1.1.0",xml.getDocumentElement().getAttribute("version"));
         assertEquals("08/04/2026",xmlText(xml,"fechaIniTransporte"));assertEquals("09/04/2026",xmlText(xml,"fechaFinTransporte"));
         assertEquals("ABC1234",xmlText(xml,"placa"));assertEquals("0100000000003",xmlText(xml,"rucTransportista"));
@@ -1071,7 +1091,7 @@ class IssuanceWorkflowTest {
         assertEquals(AUTHORIZED,document(accepted).state());assertEquals(1,authorizedArtifactCount(accepted));
 
         var without=postFiscalDocument(token,"guide-no-reference-"+UUID.randomUUID(),invoiceFixture("dispatch-guide-no-reference.json"),route);
-        var noReference=xmlDocument(UnvalidatedWireFixture.serialize(without,guideMapper));
+        var noReference=xmlDocument(VerifiedWireFixture.serialize(without,guideMapper));
         assertEquals(2,noReference.getElementsByTagName("destinatario").getLength());assertEquals(0,noReference.getElementsByTagName("codDocSustento").getLength());
         assertEquals(0,noReference.getElementsByTagName("numDocSustento").getLength());assertEquals(0,noReference.getElementsByTagName("importeTotal").getLength());
         runMappedDocument(without,guideMapper);assertEquals(RECEIVED,document(without).state());
@@ -1172,26 +1192,10 @@ class IssuanceWorkflowTest {
     }
     private void runMappedInvoice(FiscalDocument accepted)throws Throwable{runMappedDocument(accepted,invoiceMapper);}
     private void runMappedDocument(FiscalDocument accepted,FiscalWireMapper mapper)throws Throwable{
-        // Exercise the actual mapper and actual scoped PKCS12 signer, while
-        // explicitly using a test-only validation substitute for absent XSDs.
-        var mapperPreparation=new IssuancePreparation(){
-            @Override public Uni<byte[]> unsigned(FiscalDocument doc){
-                return Uni.createFrom().item(UnvalidatedWireFixture.serialize(doc,mapper));
-            }
-            @Override public Uni<byte[]> sign(FiscalDocument doc,UUID version,byte[] bytes){
-                assertEquals(accepted.identity().id(),doc.identity().id());
-                return fiscalSigner.sign(tenant,issuer,version,bytes).map(FiscalSigner.Signed::bytes);
-            }
-            @Override public Uni<Void> validateSigned(FiscalDocument doc,byte[] bytes){
-                try{
-                    var xml=xmlDocument(bytes);
-                    assertEquals(1,xml.getElementsByTagNameNS("http://www.w3.org/2000/09/xmldsig#","Signature").getLength());
-                    assertEquals(accepted.identity().accessKey(),xmlText(xml,"claveAcceso"));
-                    return Uni.createFrom().voidItem();
-                }catch(Exception invalid){return Uni.createFrom().failure(invalid);}
-            }
-        };
-        var mappedWorker=new IssuanceWorker(coordinator,mapperPreparation,sri.gateway);
+        assertEquals(accepted.identity().series().documentType(),mapper.type());
+        if(clock.instant().isBefore(accepted.acceptedAt()))
+            clock.advance(Duration.between(clock.instant(),accepted.acceptedAt()).plusSeconds(1));
+        var mappedWorker=new IssuanceWorker(coordinator,realPreparation,sri.gateway);
         VertxContextSupport.subscribeAndAwait(()->runner.runBatch(List.of(mappedWorker)));
     }
     private static org.w3c.dom.Document xmlDocument(byte[] bytes)throws Exception{

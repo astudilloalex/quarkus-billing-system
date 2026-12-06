@@ -25,9 +25,9 @@ A missing verified XML contract returns 503, not unvalidated preview XML.
 Sources: [SRI offline specification 2.32, Annex 3, invoice 1.1.0](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/29562323-2e76-42f5-abb6-cb7ac542c3c6/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.32.pdf#page=66);
 [pinned reference invoice DTO](https://github.com/AngeloBarzolaVillamar/open-api-facturacion-sri/blob/b41a7c79ba3fb2f0977efd3065bc126e1d9651ac/src/modules/sri/dto/factura.dto.ts);
 [official current download index](https://www.sri.gob.ec/facturacion-electronica).
-Original fiscal archive and current 2.34 technical guide are still pending;
-these mappings/limits are based on the earlier evidenced profile, and full
-official XSD validation is a merge gate.
+The original factura 1.1.0 XSD and current 2.34 technical guide are byte-pinned
+by #13. The real mapper and the complete unsigned/signed documents are tested
+against the unchanged original schema.
 
 | English field | XML element / policy |
 | --- | --- |
@@ -51,8 +51,8 @@ reimbursement, subsidy, tax-on-tax, presumptive withholding and other
 conditional profiles require separate evidenced rules. Unknown fields and
 unavailable dated codes fail before acceptance. The server never accepts
 client-supplied fiscal identity, totals, signature or provider RUC.
-Provider identification is configuration-only and its authoritative spelling
-must be verified from Annex 26. Application caps are 1,000 lines and 100
+Provider identification is configuration-only, using the verified Annex 26
+spelling RUC Proveedor. Application caps are 1,000 lines and 100
 payments; the exact selected XSD remains authoritative.
 
 Line net is quantity × unit price − discount, rounded according to the
@@ -66,7 +66,7 @@ The zero fixture has net 24.00, discount 1.00, total 24.00. The
 rate effective on 2025-02-07 and a zero-rated line: subtotal 34.00, two tax
 groups, tax 1.50, total 35.50.
 
-## Local proof and remaining gate
+## Local verification
 
 ```sh
 ./gradlew test --tests '*IssuanceWorkflowTest' --console=plain
@@ -75,13 +75,12 @@ groups, tax 1.50, total 35.50.
 
 Tests use real disposable PostgreSQL, signed local OIDC fixture tokens, and
 the actual invoice request and mapper with these two fixture files.
-Until the official fiscal archives arrive, the real preview endpoint
-returns 503 and real preparation reaches REVIEW_REQUIRED without reception.
-A clearly test-only XML port substitute allows the successful HTTP preview
-flow to be tested for deterministic unsigned bytes and zero writes/calls;
-it cannot validate a signed artifact. A separate test-only preparation
-boundary uses the actual mapper, actual scoped PKCS12 signer, and loopback
-SOAP responder for the issuance/replay proof. Neither substitute is a
-fiscal XSD or installed in production. The final merge requires original
-XSDs, full unsigned/signed validation and the actual production preview and
-issuance walkthrough.
+The original factura schema is available and byte-pinned: both actual HTTP
+preview calls use the production XML adapter, return deterministic unsigned
+FULL_SCHEMA bytes, and make no writes or SOAP calls. The normal issuance
+worker uses the actual typed mapper, pinned schema validation, scoped PKCS12
+signer and full signed-schema validation, with only the SOAP endpoint
+replaced by the loopback fixture. Exact signed bytes are received by the
+local responder; equivalent replay does not allocate or transmit again.
+Missing or tampered resource behavior remains tested in the schema registry.
+No live SRI submission is involved.
