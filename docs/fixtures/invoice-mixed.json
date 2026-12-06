@@ -1,0 +1,73 @@
+{
+  "issuerId": "00000000-0000-4000-8000-000000000010",
+  "emissionPointId": "00000000-0000-4000-8000-000000000012",
+  "issueDate": "2025-02-07",
+  "buyer": {
+    "identificationTypeCode": "05",
+    "identificationNumber": "0100000000",
+    "legalName": "Synthetic Buyer",
+    "address": "Fixture address, Cuenca",
+    "email": "buyer@example.invalid",
+    "phone": "0000000000"
+  },
+  "lines": [
+    {
+      "productCode": "BOOK-01",
+      "auxiliaryCode": "0001",
+      "description": "Printed book",
+      "quantity": 2,
+      "unitPrice": 12.5,
+      "discount": 1.0,
+      "taxes": [
+        {
+          "taxCode": "2",
+          "rateCode": "0",
+          "rate": 0,
+          "taxableBase": 24.0,
+          "amount": 0.0
+        }
+      ],
+      "attributes": [
+        {
+          "name": "Edition",
+          "value": "Synthetic & test"
+        }
+      ]
+    },
+    {
+      "productCode": "ITEM-15",
+      "description": "Synthetic taxable item",
+      "quantity": 1,
+      "unitPrice": 10,
+      "discount": 0,
+      "taxes": [
+        {
+          "taxCode": "2",
+          "rateCode": "4",
+          "rate": 15,
+          "taxableBase": 10,
+          "amount": 1.5
+        }
+      ]
+    }
+  ],
+  "payments": [
+    {
+      "methodCode": "01",
+      "amount": 24
+    },
+    {
+      "methodCode": "19",
+      "amount": 11.5,
+      "term": 30,
+      "timeUnit": "DAYS"
+    }
+  ],
+  "dispatchGuideNumber": "001-002-000000123",
+  "additionalFields": [
+    {
+      "name": "Order",
+      "value": "Local example"
+    }
+  ]
+}

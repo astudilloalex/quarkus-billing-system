@@ -9,6 +9,17 @@ import com.astudillo.billing.issuance.adapter.http.FixtureIssuanceResource;
 import com.astudillo.billing.issuance.domain.*;
 import com.astudillo.billing.issuance.domain.IssuanceMetadata.*;
 import com.astudillo.billing.issuer.application.IssuerRepository;
+import com.astudillo.billing.invoice.adapter.xml.InvoiceWireMapper;
+import com.astudillo.billing.signature.application.FiscalSigner;
+import com.astudillo.billing.xml.application.FiscalXml;
+import com.astudillo.billing.xml.adapter.VerifiedWireFixture;
+import com.astudillo.billing.xml.adapter.FiscalXmlAdapter;
+import com.astudillo.billing.xml.adapter.FiscalWireMapper;
+import jakarta.enterprise.inject.Instance;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.quarkus.test.junit.QuarkusMock;
 import com.astudillo.billing.issuer.domain.Issuer;
 import com.astudillo.billing.job.application.*;
 import com.astudillo.billing.job.domain.*;
@@ -78,6 +89,11 @@ class IssuanceWorkflowTest {
     @Inject TransactionRunner tx;
     @Inject IssuanceService service;
     @Inject Vertx vertx;
+    @Inject ObjectMapper json;
+    @Inject InvoiceWireMapper invoiceMapper;
+    @Inject Instance<FiscalWireMapper> wireMappers;
+    @Inject FiscalSigner fiscalSigner;
+    @Inject IssuancePreparation realPreparation;
 
     UUID tenant,other,issuer,point,certificate;
     String taxId;
@@ -717,6 +733,163 @@ class IssuanceWorkflowTest {
         return "<autorizacion><estado>"+state+"</estado>"+metadata+"<ambiente>PRUEBAS</ambiente><comprobante><![CDATA["+
                 new String(receipt,StandardCharsets.UTF_8)+"]]></comprobante><mensajes>"+messages+"</mensajes></autorizacion>";
     }
+
+    @Test void invoicePreviewIsDeterministicReadOnlyAndRequiresNoCredential()throws Throwable{
+        // Prove the preview overrides even a configured production environment.
+        setIssuerEnvironment(SriEnvironment.PRODUCTION);
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->certificates.deactivate(tenant,issuer,certificate)));
+        var body=invoiceFixture("invoice-zero.json");body.put("previewSequence","000000042");
+        var token=OidcTokens.token(tenant,"billing-writer","valid");
+        var site=VertxContextSupport.subscribeAndAwait(()->locations.resolvePoint(tenant,point)).orElseThrow();
+        var testSeries=FiscalSeries.from(site,DocumentType.INVOICE,SriEnvironment.TEST);
+        var productionSeries=FiscalSeries.from(site,DocumentType.INVOICE,SriEnvironment.PRODUCTION);
+        String url="/api/v1/invoices/preview";
+
+        // The actual production XML adapter compiles and validates the
+        // original factura 1.1.0 schema. No test-only preview override.
+        QuarkusMock.installMockForType(sri.gateway,SriGateway.class);
+        byte[] first=given().auth().oauth2(token).contentType("application/json").body(json.writeValueAsString(body))
+                .post(url).then().statusCode(200).contentType("application/xml").extract().asByteArray();
+        byte[] second=given().auth().oauth2(token).contentType("application/json").body(json.writeValueAsString(body))
+                .post(url).then().statusCode(200).extract().asByteArray();
+        assertArrayEquals(first,second);
+        var xml=xmlDocument(first);
+        assertEquals("factura",xml.getDocumentElement().getTagName());
+        assertEquals("1.1.0",xml.getDocumentElement().getAttribute("version"));
+        assertEquals(0,xml.getElementsByTagNameNS("http://www.w3.org/2000/09/xmldsig#","Signature").getLength());
+        assertEquals("1",xmlText(xml,"ambiente"));assertEquals("000000042",xmlText(xml,"secuencial"));
+        String accessKey=xmlText(xml,"claveAcceso");
+        assertEquals("00000000",accessKey.substring(39,47));assertEquals("01",accessKey.substring(8,10));
+        assertTrue(com.astudillo.billing.numbering.domain.AccessKey.valid(accessKey));
+        assertEquals("24.00",xmlText(xml,"precioTotalSinImpuesto"));assertEquals("1.00",xmlText(xml,"totalDescuento"));
+        assertEquals("24.00",xmlText(xml,"importeTotal"));assertEquals("001-002-000000123",xmlText(xml,"guiaRemision"));
+        assertEquals("Synthetic & test",((org.w3c.dom.Element)xml.getElementsByTagName("detAdicional").item(0)).getAttribute("valor"));
+        assertEquals(3,xml.getElementsByTagName("campoAdicional").getLength());
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(testSeries)));
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(productionSeries)));
+        assertEquals(0,countTenantDocuments());assertEquals(0,countTenantJobs());assertEquals(0,countTenantRows("billing.fiscal_artifacts"));
+        assertEquals(0,countTenantRows("billing.issuance_keys"));assertEquals(0,sri.receptions.get());assertEquals(0,sri.lookups.get());
+        given().auth().oauth2(OidcTokens.token(other,"billing-writer","valid")).contentType("application/json")
+                .body(json.writeValueAsString(body)).post(url).then().statusCode(404);
+        given().auth().oauth2(OidcTokens.token(tenant,"billing-reader","valid")).contentType("application/json")
+                .body(json.writeValueAsString(body)).post(url).then().statusCode(403);
+
+        // The same business input can be issued, with an allocated identity,
+        // once a usable synthetic signing credential is configured.
+        setIssuerEnvironment(SriEnvironment.TEST);rotateFixtureCredential();
+        body.remove("previewSequence");
+        String key="invoice-preview-then-issue-"+UUID.randomUUID();
+        var accepted=postInvoice(token,key,body);
+        assertEquals("000000001",accepted.identity().sequence());
+        assertNotEquals(accessKey,accepted.identity().accessKey());
+        runMappedInvoice(accepted);
+        assertEquals(RECEIVED,document(accepted).state());
+        assertEquals(1,sri.receptions.get());assertEquals(1,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
+        assertEquals(1,countTenantDocuments());assertEquals(1,VertxContextSupport.subscribeAndAwait(()->sequences.read(testSeries)));
+        assertEquals(1,xmlDocument(artifact(accepted,SIGNED_XML)).getElementsByTagNameNS(
+                "http://www.w3.org/2000/09/xmldsig#","Signature").getLength());
+        assertArrayEquals(artifact(accepted,SIGNED_XML),sri.lastReceipt());
+    }
+
+    @Test void invoiceMixedRateMappingAndReplayUseExactValidatedSnapshot()throws Throwable{
+        var token=OidcTokens.token(tenant,"billing-writer","valid");var body=invoiceFixture("invoice-mixed.json");
+        String key="mixed-invoice-"+UUID.randomUUID();
+        var accepted=postInvoice(token,key,body);
+        assertEquals(DocumentType.INVOICE,accepted.identity().series().documentType());
+        var data=accepted.snapshot().fiscalData();
+        assertEquals(new BigDecimal("34.00"),data.get("subtotal"));assertEquals(new BigDecimal("35.50"),data.get("total"));
+        byte[] bytes=VerifiedWireFixture.serialize(accepted,invoiceMapper);
+        var xml=xmlDocument(bytes);
+        assertEquals("34.00",xmlText(xml,"totalSinImpuestos"));assertEquals("35.50",xmlText(xml,"importeTotal"));
+        var grouped=xml.getElementsByTagName("totalImpuesto");assertEquals(2,grouped.getLength());
+        assertEquals("0",elementText((org.w3c.dom.Element)grouped.item(0),"codigoPorcentaje"));
+        assertEquals("24.00",elementText((org.w3c.dom.Element)grouped.item(0),"baseImponible"));
+        assertEquals("4",elementText((org.w3c.dom.Element)grouped.item(1),"codigoPorcentaje"));
+        assertEquals("1.50",elementText((org.w3c.dom.Element)grouped.item(1),"valor"));
+        assertEquals("BOOK-01",xmlText(xml,"codigoPrincipal"));
+        assertEquals("ITEM-15",xml.getElementsByTagName("codigoPrincipal").item(1).getTextContent());
+        assertEquals("30",xmlText(xml,"plazo"));assertEquals("dias",xmlText(xml,"unidadTiempo"));
+        var equivalent=body.deepCopy();((ObjectNode)equivalent.path("lines").get(0)).put("unitPrice",new BigDecimal("12.5000"));
+        assertEquals(accepted.identity().id(),postInvoice(token,key,equivalent).identity().id());
+        assertEquals(1,countTenantDocuments());assertEquals(1,countJobs(accepted.identity().id(),ISSUANCE));
+        var changed=body.deepCopy();((ObjectNode)changed.path("lines").get(0)).put("unitPrice",new BigDecimal("13"));
+        given().auth().oauth2(token).contentType("application/json").header("Idempotency-Key",key)
+                .body(json.writeValueAsString(changed)).post("/api/v1/invoices").then().statusCode(409).body("code",equalTo("IDEMPOTENCY_CONFLICT"));
+        // Run the actual schema/map/sign/validate worker with only a
+        // local SOAP transport, and compare the retained exact bytes.
+        runMappedInvoice(accepted);
+        assertEquals(RECEIVED,document(accepted).state());
+        assertEquals(1,sri.receptions.get());assertEquals(2,countTenantRows("billing.fiscal_artifacts"));
+        assertArrayEquals(bytes,artifact(accepted,UNSIGNED_XML));
+        assertArrayEquals(artifact(accepted,SIGNED_XML),sri.lastReceipt());
+        byte[] signed=artifact(accepted,SIGNED_XML);
+        VertxContextSupport.subscribeAndAwait(()->realPreparation.validateSigned(accepted,signed));
+    }
+
+    @Test void invalidInvoiceAmountsCodesAndTypesFailBeforeNumberingOrEnqueue()throws Throwable{
+        var token=OidcTokens.token(tenant,"billing-writer","valid");var body=invoiceFixture("invoice-zero.json");
+        var discount=body.deepCopy();((ObjectNode)discount.path("lines").get(0)).put("discount",new BigDecimal("26.00"));
+        assertInvoiceError(token,discount,422,"lines[0].discount");
+        var payment=body.deepCopy();((ObjectNode)payment.path("payments").get(0)).put("amount",new BigDecimal("23.00"));
+        assertInvoiceError(token,payment,422,"payments");
+        var rate=body.deepCopy();((ObjectNode)rate.path("lines").get(0).path("taxes").get(0)).put("rateCode","9999");
+        assertInvoiceError(token,rate,422,"lines[0].taxes[0].rateCode");
+        var wrongType=body.deepCopy();((ObjectNode)wrongType.path("lines").get(0)).put("quantity","2");
+        assertInvoiceError(token,wrongType,422,"lines[0].quantity");
+        var guide=body.deepCopy();guide.put("dispatchGuideNumber","1-2-3");assertInvoiceError(token,guide,422,"dispatchGuideNumber");
+        var preview=body.deepCopy();preview.put("previewSequence","000000042");assertInvoiceError(token,preview,422,"previewSequence");
+        var term=body.deepCopy();((ObjectNode)term.path("payments").get(0)).put("term",30);assertInvoiceError(token,term,422,"payments[0].term");
+        given().auth().oauth2(token).contentType("application/json").body(json.writeValueAsString(body))
+                .post("/api/v1/invoices").then().statusCode(400).body("code",equalTo("IDEMPOTENCY_KEY_REQUIRED"));
+        var site=VertxContextSupport.subscribeAndAwait(()->locations.resolvePoint(tenant,point)).orElseThrow();
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.INVOICE,SriEnvironment.TEST))));
+        assertEquals(0,countTenantDocuments());assertEquals(0,countTenantJobs());assertEquals(0,countTenantRows("billing.issuance_keys"));
+        assertEquals(0,sri.receptions.get());assertEquals(0,countTenantRows("billing.fiscal_artifacts"));
+        given().accept("application/json").get("/q/openapi").then().statusCode(200)
+                .body("paths.'/api/v1/invoices'.post.requestBody.content.'application/json'.example.buyer.legalName",equalTo("Synthetic Buyer"))
+                .body("paths.'/api/v1/invoices/preview'.post.requestBody.content.'application/json'.example.previewSequence",equalTo("000000042"));
+    }
+
+    private ObjectNode invoiceFixture(String name)throws IOException{
+        var body=(ObjectNode)json.readTree(Files.readString(Path.of("docs/fixtures",name)));
+        body.put("issuerId",issuer.toString());body.put("emissionPointId",point.toString());return body;
+    }
+    private FiscalDocument postInvoice(String token,String key,JsonNode body)throws Throwable{
+        var response=given().auth().oauth2(token).contentType("application/json").header("Idempotency-Key",key)
+                .body(json.writeValueAsString(body)).post("/api/v1/invoices").then().statusCode(202).extract().response();
+        UUID id=UUID.fromString(response.jsonPath().getString("id"));
+        assertTrue(response.getHeader("Location").endsWith("/api/v1/documents/"+id));
+        return VertxContextSupport.subscribeAndAwait(()->documents.findDocument(tenant,id)).orElseThrow();
+    }
+    private void assertInvoiceError(String token,JsonNode body,int status,String field)throws Exception{
+        given().auth().oauth2(token).contentType("application/json").header("Idempotency-Key","invalid-"+UUID.randomUUID())
+                .body(json.writeValueAsString(body)).post("/api/v1/invoices").then().statusCode(status)
+                .body("errors[0].field",equalTo(field));
+    }
+    private void setIssuerEnvironment(SriEnvironment environment)throws Throwable{
+        VertxContextSupport.subscribeAndAwait(()->issuers.update(tenant,issuer,i->new Issuer(i.id(),i.tenantId(),i.taxId(),i.legalName(),
+                i.tradeName(),i.headOfficeAddress(),i.accountingRequired(),i.specialTaxpayerNumber(),i.withholdingAgentCode(),
+                i.rimpeTaxpayer(),environment,i.status(),i.createdAt(),Instant.now())));
+    }
+    private void rotateFixtureCredential()throws Throwable{
+        byte[] material=Files.readAllBytes(archive);char[] password=PASSWORD.toCharArray();
+        try {certificate=VertxContextSupport.subscribeAndAwait(()->protector.protect(tenant,issuer,UUID.randomUUID(),material,password)
+                .chain(certificates::replace)).id();}
+        finally {Arrays.fill(material,(byte)0);Arrays.fill(password,'\0');}
+    }
+    private void runMappedInvoice(FiscalDocument accepted)throws Throwable{
+        if(clock.instant().isBefore(accepted.acceptedAt()))
+            clock.advance(Duration.between(clock.instant(),accepted.acceptedAt()).plusSeconds(1));
+        var mappedWorker=new IssuanceWorker(coordinator,realPreparation,sri.gateway);
+        VertxContextSupport.subscribeAndAwait(()->runner.runBatch(List.of(mappedWorker)));
+    }
+    private static org.w3c.dom.Document xmlDocument(byte[] bytes)throws Exception{
+        var factory=DocumentBuilderFactory.newInstance();factory.setNamespaceAware(true);
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true);
+        return factory.newDocumentBuilder().parse(new ByteArrayInputStream(bytes));
+    }
+    private static String xmlText(org.w3c.dom.Document xml,String name){return xml.getElementsByTagName(name).item(0).getTextContent();}
+    private static String elementText(org.w3c.dom.Element xml,String name){return xml.getElementsByTagName(name).item(0).getTextContent();}
 
     private String httpBody(String amount){return "{\"issuerId\":\""+issuer+"\",\"emissionPointId\":\""+point+
             "\",\"issueDate\":\"2025-02-07\",\"amount\":"+amount+"}";}
