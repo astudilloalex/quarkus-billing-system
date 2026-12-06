@@ -2,20 +2,20 @@
 
 ## Source profile
 
-The [official SRI offline technical sheet 2.32 (October 2025), section 6](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/29562323-2e76-42f5-abb6-cb7ac542c3c6/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.32.pdf#page=14)
-and [Annex 14](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/29562323-2e76-42f5-abb6-cb7ac542c3c6/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.32.pdf#page=114)
+The [official SRI offline technical sheet 2.34 (July 2026), section 6](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/f8d9bb36-5632-4f96-b463-b9265b55338c/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.34.pdf#page=15)
+and [Annex 14](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/f8d9bb36-5632-4f96-b463-b9265b55338c/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.34.pdf#page=111)
 specify the enveloped UTF-8 XAdES-BES 1.3.2 profile, RSA-SHA1 with a
 2048-bit RSA credential, and signatures over the fiscal element, signed
 properties, and certificate-bearing KeyInfo. The pinned
 [reference signer](https://github.com/AngeloBarzolaVillamar/open-api-facturacion-sri/blob/b41a7c79ba3fb2f0977efd3065bc126e1d9651ac/src/modules/sri/services/xml-signer.service.ts)
 also uses RSA-SHA1, SHA-1, an enveloped fiscal reference, and canonicalization.
 
-The current official index advertises sheet 2.34 (July 2026), but retrieval
-of that PDF has timed out. The profile below is implemented and tested against
-the verified 2.32 edition and compared with the pinned reference. Current
-edition confirmation and the selected official fiscal XSD validation in #13
-remain acceptance gates; this partial branch is not a claim of completed
-government interoperability.
+The official 2.34 PDF text was inspected on 2026-12-05: section 6.2,
+Table 7, sections 6.4–6.8 and Annex 14 (pages 111–112) confirm the
+implemented profile, including the three signed references and RSA-SHA1.
+The original 142-page PDF SHA-256 is
+`7333aebfbdf2cb3ba83f9fc67a7a7f0346ca59506480a260cc42f96dbdfc13c9`;
+#13 pins the unchanged selected fiscal XSDs. No live authorization is claimed.
 
 | Part | Selected identifier or value |
 | --- | --- |
@@ -87,7 +87,9 @@ their own issuer credentials. Real PostgreSQL tests exercise exact version
 and tenant scope, rotation, deactivation and missing credentials. No actual
 issuer or government service is involved.
 
-**Remaining acceptance:** validate the signed fixture against the original
-selected SRI fiscal XSD after #13's official archive pins and confirm current
-sheet 2.34's profile. The fiscal-shaped synthetic test fixture is not an
-official schema or government authorization.
+The actual scoped signer validates both complete synthetic invoices against
+the original factura 1.1.0 schema before signing and validates the
+serialized signatures afterward. It also signs and independently verifies
+one complete fixture for each of the five original baseline XSDs, with
+FULL_SCHEMA before and after signing. The synthetic fixture and signature
+are offline evidence, not a government authorization.
