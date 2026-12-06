@@ -19,6 +19,7 @@ public class IssuerEntity {
     @Column(name = "accounting_required", nullable = false) public boolean accountingRequired;
     @Column(name = "special_taxpayer_number", length = 20) public String specialTaxpayerNumber;
     @Column(name = "withholding_agent_code", length = 5) public String withholdingAgentCode;
+    @Column(name = "isd_withholding_agent", nullable = false) public boolean isdWithholdingAgent;
     @Column(name = "rimpe_taxpayer", nullable = false) public boolean rimpeTaxpayer;
     @Enumerated(EnumType.STRING) @Column(nullable = false) public SriEnvironment environment;
     @Enumerated(EnumType.STRING) @Column(nullable = false) public RecordStatus status;
@@ -42,6 +43,7 @@ public class IssuerEntity {
         accountingRequired = issuer.accountingRequired();
         specialTaxpayerNumber = issuer.specialTaxpayerNumber();
         withholdingAgentCode = issuer.withholdingAgentCode();
+        isdWithholdingAgent = issuer.isdWithholdingAgent();
         rimpeTaxpayer = issuer.rimpeTaxpayer();
         environment = issuer.environment();
         status = issuer.status();
@@ -50,6 +52,6 @@ public class IssuerEntity {
 
     public Issuer toDomain() {
         return new Issuer(id, tenantId, taxId, legalName, tradeName, headOfficeAddress, accountingRequired,
-                specialTaxpayerNumber, withholdingAgentCode, rimpeTaxpayer, environment, status, createdAt, updatedAt);
+                specialTaxpayerNumber, withholdingAgentCode, rimpeTaxpayer, environment, status, createdAt, updatedAt, isdWithholdingAgent);
     }
 }

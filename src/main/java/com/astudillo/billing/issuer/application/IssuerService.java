@@ -21,12 +21,12 @@ import java.util.UUID;
 public class IssuerService {
     public record Create(String taxId, String legalName, String tradeName, String headOfficeAddress,
                          boolean accountingRequired, String specialTaxpayerNumber, String withholdingAgentCode,
-                         boolean rimpeTaxpayer, SriEnvironment environment) {}
+                         boolean rimpeTaxpayer, SriEnvironment environment, boolean isdWithholdingAgent) {}
 
     public record Patch(Change<String> legalName, Change<String> tradeName, Change<String> headOfficeAddress,
                         Change<Boolean> accountingRequired, Change<String> specialTaxpayerNumber,
                         Change<String> withholdingAgentCode, Change<Boolean> rimpeTaxpayer,
-                        Change<SriEnvironment> environment, Change<RecordStatus> status) {}
+                        Change<SriEnvironment> environment, Change<RecordStatus> status, Change<Boolean> isdWithholdingAgent) {}
 
     private final IssuerRepository repository;
 
@@ -42,7 +42,7 @@ public class IssuerService {
             Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
             var issuer=new Issuer(UUID.randomUUID(), caller.tenantId(), input.taxId(), input.legalName(),
                     input.tradeName(), input.headOfficeAddress(), input.accountingRequired(), input.specialTaxpayerNumber(),
-                    input.withholdingAgentCode(), input.rimpeTaxpayer(), input.environment(), RecordStatus.ACTIVE, now, now);
+                    input.withholdingAgentCode(), input.rimpeTaxpayer(), input.environment(), RecordStatus.ACTIVE, now, now, input.isdWithholdingAgent());
             return tx.inTransaction(()->repository.insert(issuer)
                     .chain(created->audit.recorded(caller,Action.ISSUER_CREATED,ResourceType.ISSUER,created.id()).replaceWith(created)));
         } catch (FieldViolation failure) {
@@ -74,13 +74,13 @@ public class IssuerService {
                         patch.specialTaxpayerNumber().orElse(old.specialTaxpayerNumber()),
                         patch.withholdingAgentCode().orElse(old.withholdingAgentCode()),
                         patch.rimpeTaxpayer().orElse(old.rimpeTaxpayer()), patch.environment().orElse(old.environment()),
-                        patch.status().orElse(old.status()), old.createdAt(), old.updatedAt());
+                        patch.status().orElse(old.status()), old.createdAt(), old.updatedAt(), patch.isdWithholdingAgent().orElse(old.isdWithholdingAgent()));
                 if(candidate.equals(old))return old;
                 changed.set(true);
                 return new Issuer(candidate.id(),candidate.tenantId(),candidate.taxId(),candidate.legalName(),candidate.tradeName(),
                         candidate.headOfficeAddress(),candidate.accountingRequired(),candidate.specialTaxpayerNumber(),
                         candidate.withholdingAgentCode(),candidate.rimpeTaxpayer(),candidate.environment(),candidate.status(),
-                        candidate.createdAt(),Instant.now().truncatedTo(ChronoUnit.MICROS));
+                        candidate.createdAt(),Instant.now().truncatedTo(ChronoUnit.MICROS),candidate.isdWithholdingAgent());
             } catch (FieldViolation failure) {
                 throw UseCaseFailure.invalid(failure.field(), failure.getMessage());
             }

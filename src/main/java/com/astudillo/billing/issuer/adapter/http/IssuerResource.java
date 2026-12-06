@@ -39,11 +39,12 @@ public class IssuerResource {
             schema = @Schema(ref = "#/components/schemas/IssuerCreate"))) JsonNode body, @Context UriInfo uri) {
         return caller.require(Permission.CONFIGURE).chain(context -> {
             var fields = new JsonFields(body, "taxId", "legalName", "tradeName", "headOfficeAddress",
-                    "accountingRequired", "specialTaxpayerNumber", "withholdingAgentCode", "rimpeTaxpayer", "environment");
+                    "accountingRequired", "specialTaxpayerNumber", "withholdingAgentCode", "isdWithholdingAgent", "rimpeTaxpayer", "environment");
             var input = new IssuerService.Create(fields.text("taxId"), fields.text("legalName"), fields.text("tradeName"),
                     fields.text("headOfficeAddress"), fields.bool("accountingRequired", false),
                     fields.text("specialTaxpayerNumber"), fields.text("withholdingAgentCode"),
-                    fields.bool("rimpeTaxpayer", false), fields.choice("environment", SriEnvironment.class, SriEnvironment.TEST));
+                    fields.bool("rimpeTaxpayer", false), fields.choice("environment", SriEnvironment.class, SriEnvironment.TEST),
+                    fields.bool("isdWithholdingAgent", false));
             return service.create(context, input).map(issuer -> Response.created(
                     uri.getAbsolutePathBuilder().path(issuer.id().toString()).build()).entity(IssuerView.from(issuer)).build());
         });
@@ -75,12 +76,12 @@ public class IssuerResource {
                     schema = @Schema(ref = "#/components/schemas/IssuerPatch"))) JsonNode body) {
         return caller.require(Permission.CONFIGURE).chain(context -> {
             var fields = new JsonFields(body, "legalName", "tradeName", "headOfficeAddress", "accountingRequired",
-                    "specialTaxpayerNumber", "withholdingAgentCode", "rimpeTaxpayer", "environment", "status");
+                    "specialTaxpayerNumber", "withholdingAgentCode", "isdWithholdingAgent", "rimpeTaxpayer", "environment", "status");
             var input = new IssuerService.Patch(fields.textChange("legalName"), fields.textChange("tradeName"),
                     fields.textChange("headOfficeAddress"), fields.booleanChange("accountingRequired"),
                     fields.textChange("specialTaxpayerNumber"), fields.textChange("withholdingAgentCode"),
                     fields.booleanChange("rimpeTaxpayer"), fields.choiceChange("environment", SriEnvironment.class),
-                    fields.choiceChange("status", RecordStatus.class));
+                    fields.choiceChange("status", RecordStatus.class), fields.booleanChange("isdWithholdingAgent"));
             return service.patch(context, HttpInputs.uuid(id, "issuerId"), input).map(IssuerView::from);
         });
     }
