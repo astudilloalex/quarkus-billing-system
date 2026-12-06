@@ -169,7 +169,7 @@ event envelope carries version 1 and a stable UUID across retries. Read
 ## Repeatable local walkthrough and evidence boundaries
 
 ```sh
-./scripts/local/containers.sh up
+BILLING_LOCAL_ENABLE_MOCK_EMAIL=true ./scripts/local/containers.sh up
 ./scripts/local/walkthrough.sh --full
 ```
 
@@ -179,9 +179,9 @@ invoice (202), waits for REVIEW_REQUIRED with the safe review reason “Verified
 checks three missing artifacts (404), idempotent replay (202), foreign
 active tenant (404), zero SOAP calls and admin audit. It is deliberately
 not a successful authorization. The full scenario requires the selected
-official XSDs and checks preview 200, all five authorization wrappers,
+official XSDs and checks preview 200, all six authorization wrappers,
 document roots/keys/PDF text, replay, a rejected local receipt with original
-SRI messages and isolated reads. It uses only the standalone local SOAP
+SRI messages, isolated reads, mock-only email and SSE resume after restart. It uses only the standalone local SOAP
 and OIDC fixtures, not external credentials.
 
 The independently executable local tests exercise the full typed request
