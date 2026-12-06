@@ -145,7 +145,7 @@ port 9000; the image's health command checks it internally. Quadlet
 generator syntax can be checked with
 `QUADLET_UNIT_DIRS="$PWD/deploy/quadlet" quadlet -dryrun -user`.
 
-## Recorded local evidence and remaining rootless Podman gate
+## Recorded local OCI evidence and Podman-specific limitation
 
 Executor capability check: Podman 5.4.2 with its installed conmon could not
 create a rootless user namespace (no subordinate ranges; writing
@@ -172,11 +172,13 @@ readiness 503 DOWN while liveness remained 200; restoring it returned
 readiness 200 UP and the same V16 migration count (16), synthetic records
 and byte-identical detail. The package contains Qute/fonts/W3C/WSDL pins
 and no PKCS#12/private key files. The fixture counter remained zero because
-the original official fiscal archives are still unavailable and the
-production XML adapter fails closed. That is a verified safety gate, not
-a successful fiscal authorization.
+the original official fiscal archives had not yet been retrieved in that
+older package, and the production XML adapter failed closed. That historical
+check was a safety-gate proof, not an authorization. Current source archives
+and guide are byte-pinned; the packaged full walkthrough is verified by #31.
 
-Complete the Podman-specific runtime acceptance on a rootless-capable
-runner with working build DNS (or the documented cache-backed path). The
-actual official XSD/annex and full authorized-document walkthrough gates
-also remain open. No images were published or live SRI requests made.
+The Podman recipe is provided and the OCI runtime acceptance was exercised
+with the available rootless Docker engine. Actual Podman execution requires
+a runner with functioning rootless namespaces (and build DNS or the documented
+cache-backed path); do not treat the Docker evidence as a Podman run. No images
+were published or live SRI requests made.

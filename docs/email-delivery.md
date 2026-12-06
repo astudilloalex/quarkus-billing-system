@@ -102,6 +102,6 @@ attachment byte arrays, MIME names/types and the stable encoded Message-ID.
 The controlled clock drives the transient attempt, retry, exhausted budget,
 uncertain result and 61-second reclaim of a 60-second marked handoff. Missing
 PDF/email, invalid/ambiguous address, submitted override and tenant isolation
-are tested. The fiscal state and artifacts remain unchanged. The fiscal
-authorization fixture still uses the explicitly unvalidated XSD test boundary;
-no live SRI or external mail is part of this evidence.
+are tested. The fiscal state and artifacts remain unchanged. The fiscal authorization fixture now uses the actual original XSD validation
+and scoped signer with a local SOAP stub; no live SRI or external mail is
+part of this evidence.
