@@ -1,0 +1,11 @@
+gradlew text eol=lf
+gradlew.bat text eol=crlf
+*.jar binary
+# Preserve published XSD/DTD and official example bytes.
+src/main/resources/sri/xsd/** -text -whitespace
+src/test/resources/sri/official-examples/** -text -whitespace
+
+# Preserve the exact bytes of the published WSDLs and pinned dependencies.
+src/main/resources/sri/wsdl/** -text
+# Preserve the original published ZIP archives.
+src/test/resources/sri/source-archives/** binary

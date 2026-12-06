@@ -1,0 +1,26 @@
+{
+  "issuerId": "00000000-0000-4000-8000-000000000010",
+  "emissionPointId": "00000000-0000-4000-8000-000000000012",
+  "issueDate": "2025-02-07",
+  "supplier": {
+    "identificationTypeCode": "05",
+    "identificationNumber": "0100000000",
+    "legalName": "Proveedor Sintético",
+    "address": "Synthetic supplier address",
+    "email": "supplier@example.invalid"
+  },
+  "lines": [
+    {
+      "productCode": "PURCHASE-01",
+      "auxiliaryCode": "0003",
+      "description": "Synthetic supplied goods",
+      "quantity": 2,
+      "unitPrice": 25.50,
+      "discount": 1.00,
+      "taxes": [{"taxCode": "2", "rateCode": "4", "rate": 15, "taxableBase": 50.00, "amount": 7.50}],
+      "attributes": [{"name": "Batch", "value": "Local example"}]
+    }
+  ],
+  "payments": [{"methodCode": "19", "amount": 57.50, "term": 30, "timeUnit": "DAYS"}],
+  "additionalFields": [{"name": "Purchase reference", "value": "Synthetic local fixture"}]
+}
