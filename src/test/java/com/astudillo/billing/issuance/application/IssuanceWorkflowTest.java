@@ -1660,6 +1660,10 @@ class IssuanceWorkflowTest {
                 .body("messageId",equalTo(sent.messageId())).extract().asString();
         assertFalse(view.contains("buyer@example.invalid"));assertFalse(view.contains("idempotencyHash"));
         assertEquals(first,requestEmail(token,doc,key));
+        var disabled=new EmailService(documents,artifacts,emails,jobs,tx,clock,false,"billing.invalid");
+        assertEquals(first,VertxContextSupport.subscribeAndAwait(()->disabled.accept(caller,doc.identity().id(),key)).id());
+        assertEquals("EMAIL_DELIVERY_UNAVAILABLE",assertThrows(UseCaseFailure.class,()->VertxContextSupport.subscribeAndAwait(()->
+                disabled.accept(caller,doc.identity().id(),"new-key-while-disabled"))).code());
         assertEquals(1,countJobs(doc.identity().id(),EMAIL_DELIVERY));assertEquals(1,mailbox.getTotalMessagesSent());
         given().auth().oauth2(OidcTokens.token(other,"billing-reader","valid")).get(emailUrl(doc)+"/"+first).then().statusCode(404);
         given().auth().oauth2(OidcTokens.token(other,"billing-writer","valid")).header("Idempotency-Key",key)
