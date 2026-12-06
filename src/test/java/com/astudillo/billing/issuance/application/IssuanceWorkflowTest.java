@@ -12,7 +12,7 @@ import com.astudillo.billing.issuer.application.IssuerRepository;
 import com.astudillo.billing.invoice.adapter.xml.InvoiceWireMapper;
 import com.astudillo.billing.signature.application.FiscalSigner;
 import com.astudillo.billing.xml.application.FiscalXml;
-import com.astudillo.billing.xml.adapter.UnvalidatedWireFixture;
+import com.astudillo.billing.xml.adapter.VerifiedWireFixture;
 import com.astudillo.billing.xml.adapter.FiscalXmlAdapter;
 import com.astudillo.billing.xml.adapter.FiscalWireMapper;
 import jakarta.enterprise.inject.Instance;
@@ -745,19 +745,8 @@ class IssuanceWorkflowTest {
         var productionSeries=FiscalSeries.from(site,DocumentType.INVOICE,SriEnvironment.PRODUCTION);
         String url="/api/v1/invoices/preview";
 
-        // The real production adapter fails closed until the actual fiscal
-        // XSD ZIP is received. Do not report this as an XSD-valid preview.
-        given().auth().oauth2(token).contentType("application/json").body(json.writeValueAsString(body))
-                .post(url).then().statusCode(503).body("code",equalTo("FISCAL_CONTRACT_UNAVAILABLE"));
-        // Test the successful HTTP flow and actual wire mapping independently
-        // from the unavailable official resource. This override is test-only.
-        var fixtureXml=new UnvalidatedWireFixture(invoiceMapper);
-        QuarkusMock.installMockForType(new FiscalXmlAdapter(wireMappers,false,Optional.empty()){
-            @Override public Uni<Prepared> prepare(FiscalDocument doc){return fixtureXml.prepare(doc);}
-            @Override public Uni<Validation> validate(DocumentType type,String version,byte[] bytes,Stage stage){
-                return fixtureXml.validate(type,version,bytes,stage);
-            }
-        },FiscalXmlAdapter.class);
+        // The actual production XML adapter compiles and validates the
+        // original factura 1.1.0 schema. No test-only preview override.
         QuarkusMock.installMockForType(sri.gateway,SriGateway.class);
         byte[] first=given().auth().oauth2(token).contentType("application/json").body(json.writeValueAsString(body))
                 .post(url).then().statusCode(200).contentType("application/xml").extract().asByteArray();
@@ -809,7 +798,7 @@ class IssuanceWorkflowTest {
         assertEquals(DocumentType.INVOICE,accepted.identity().series().documentType());
         var data=accepted.snapshot().fiscalData();
         assertEquals(new BigDecimal("34.00"),data.get("subtotal"));assertEquals(new BigDecimal("35.50"),data.get("total"));
-        byte[] bytes=UnvalidatedWireFixture.serialize(accepted,invoiceMapper);
+        byte[] bytes=VerifiedWireFixture.serialize(accepted,invoiceMapper);
         var xml=xmlDocument(bytes);
         assertEquals("34.00",xmlText(xml,"totalSinImpuestos"));assertEquals("35.50",xmlText(xml,"importeTotal"));
         var grouped=xml.getElementsByTagName("totalImpuesto");assertEquals(2,grouped.getLength());
@@ -826,12 +815,15 @@ class IssuanceWorkflowTest {
         var changed=body.deepCopy();((ObjectNode)changed.path("lines").get(0)).put("unitPrice",new BigDecimal("13"));
         given().auth().oauth2(token).contentType("application/json").header("Idempotency-Key",key)
                 .body(json.writeValueAsString(changed)).post("/api/v1/invoices").then().statusCode(409).body("code",equalTo("IDEMPOTENCY_CONFLICT"));
-        // The real production preparation bridge must not bypass the missing
-        // official fiscal schema, even after acceptance and mapper selection.
-        var productionWorker=new IssuanceWorker(coordinator,realPreparation,sri.gateway);
-        VertxContextSupport.subscribeAndAwait(()->runner.runBatch(List.of(productionWorker)));
-        assertEquals(REVIEW_REQUIRED,document(accepted).state());assertEquals(ReviewReason.PREPARATION_UNAVAILABLE,metadata(accepted).reviewReason());
-        assertEquals(0,sri.receptions.get());assertEquals(0,countTenantRows("billing.fiscal_artifacts"));
+        // Run the actual schema/map/sign/validate worker with only a
+        // local SOAP transport, and compare the retained exact bytes.
+        runMappedInvoice(accepted);
+        assertEquals(RECEIVED,document(accepted).state());
+        assertEquals(1,sri.receptions.get());assertEquals(2,countTenantRows("billing.fiscal_artifacts"));
+        assertArrayEquals(bytes,artifact(accepted,UNSIGNED_XML));
+        assertArrayEquals(artifact(accepted,SIGNED_XML),sri.lastReceipt());
+        byte[] signed=artifact(accepted,SIGNED_XML);
+        VertxContextSupport.subscribeAndAwait(()->realPreparation.validateSigned(accepted,signed));
     }
 
     @Test void invalidInvoiceAmountsCodesAndTypesFailBeforeNumberingOrEnqueue()throws Throwable{
@@ -886,26 +878,9 @@ class IssuanceWorkflowTest {
         finally {Arrays.fill(material,(byte)0);Arrays.fill(password,'\0');}
     }
     private void runMappedInvoice(FiscalDocument accepted)throws Throwable{
-        // Exercise the actual mapper and actual scoped PKCS12 signer, while
-        // explicitly using a test-only validation substitute for absent XSDs.
-        var mapperPreparation=new IssuancePreparation(){
-            @Override public Uni<byte[]> unsigned(FiscalDocument doc){
-                return Uni.createFrom().item(UnvalidatedWireFixture.serialize(doc,invoiceMapper));
-            }
-            @Override public Uni<byte[]> sign(FiscalDocument doc,UUID version,byte[] bytes){
-                assertEquals(accepted.identity().id(),doc.identity().id());
-                return fiscalSigner.sign(tenant,issuer,version,bytes).map(FiscalSigner.Signed::bytes);
-            }
-            @Override public Uni<Void> validateSigned(FiscalDocument doc,byte[] bytes){
-                try{
-                    var xml=xmlDocument(bytes);
-                    assertEquals(1,xml.getElementsByTagNameNS("http://www.w3.org/2000/09/xmldsig#","Signature").getLength());
-                    assertEquals(accepted.identity().accessKey(),xmlText(xml,"claveAcceso"));
-                    return Uni.createFrom().voidItem();
-                }catch(Exception invalid){return Uni.createFrom().failure(invalid);}
-            }
-        };
-        var mappedWorker=new IssuanceWorker(coordinator,mapperPreparation,sri.gateway);
+        if(clock.instant().isBefore(accepted.acceptedAt()))
+            clock.advance(Duration.between(clock.instant(),accepted.acceptedAt()).plusSeconds(1));
+        var mappedWorker=new IssuanceWorker(coordinator,realPreparation,sri.gateway);
         VertxContextSupport.subscribeAndAwait(()->runner.runBatch(List.of(mappedWorker)));
     }
     private static org.w3c.dom.Document xmlDocument(byte[] bytes)throws Exception{
