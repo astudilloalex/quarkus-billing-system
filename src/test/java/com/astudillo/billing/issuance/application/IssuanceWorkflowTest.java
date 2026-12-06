@@ -922,7 +922,7 @@ class IssuanceWorkflowTest {
         var accepted=postFiscalDocument(token,key,body,route);
         assertEquals(DocumentType.DEBIT_NOTE,accepted.identity().series().documentType());
         assertEquals("05",accepted.identity().accessKey().substring(8,10));assertEquals("000000001",accepted.identity().sequence());
-        var xml=xmlDocument(UnvalidatedWireFixture.serialize(accepted,debitMapper));
+        var xml=xmlDocument(VerifiedWireFixture.serialize(accepted,debitMapper));
         assertEquals("notaDebito",xml.getDocumentElement().getTagName());assertEquals("1.0.0",xml.getDocumentElement().getAttribute("version"));
         assertEquals("12.30",xmlText(xml,"totalSinImpuestos"));assertEquals("12.30",xmlText(xml,"valorTotal"));
         assertEquals("001-002-000000123",xmlText(xml,"numDocModificado"));assertEquals("02/04/2026",xmlText(xml,"fechaEmisionDocSustento"));
@@ -944,8 +944,8 @@ class IssuanceWorkflowTest {
 
         var taxed=postFiscalDocument(token,"taxed-debit-"+UUID.randomUUID(),invoiceFixture("debit-note-taxable.json"),route);
         assertEquals("000000002",taxed.identity().sequence());assertEquals("07/02/2025",
-                xmlText(xmlDocument(UnvalidatedWireFixture.serialize(taxed,debitMapper)),"fechaEmisionDocSustento"));
-        var taxXml=xmlDocument(UnvalidatedWireFixture.serialize(taxed,debitMapper));
+                xmlText(xmlDocument(VerifiedWireFixture.serialize(taxed,debitMapper)),"fechaEmisionDocSustento"));
+        var taxXml=xmlDocument(VerifiedWireFixture.serialize(taxed,debitMapper));
         assertEquals("12.30",xmlText(taxXml,"totalSinImpuestos"));assertEquals("14.15",xmlText(taxXml,"valorTotal"));
         var tax=(org.w3c.dom.Element)taxXml.getElementsByTagName("impuesto").item(0);
         assertEquals("4",elementText(tax,"codigoPorcentaje"));assertEquals("15.00",elementText(tax,"tarifa"));
