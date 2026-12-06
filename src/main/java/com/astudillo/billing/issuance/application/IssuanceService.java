@@ -3,6 +3,7 @@ package com.astudillo.billing.issuance.application;
 import com.astudillo.billing.certificate.application.*;
 import com.astudillo.billing.document.application.DocumentRepository;
 import com.astudillo.billing.document.domain.*;
+import com.astudillo.billing.fiscal.application.FiscalValidation;
 import com.astudillo.billing.issuance.domain.*;
 import com.astudillo.billing.issuer.application.IssuerRepository;
 import com.astudillo.billing.job.application.JobRepository;
@@ -93,6 +94,7 @@ public class IssuanceService {
                         // Resolve the scoped point before exposing a configuration
                         // conflict, so a missing/foreign point is always 404.
                         if(preflight.failure()!=null)return Uni.createFrom().failure(preflight.failure());
+                        FiscalValidation.requireIssuerRuc(site.issuer().taxId());
                         // Issuer lock serializes certificate rotation and
                         // configuration changes. Recheck the exact active
                         // preflight version before allocating the sequence.
