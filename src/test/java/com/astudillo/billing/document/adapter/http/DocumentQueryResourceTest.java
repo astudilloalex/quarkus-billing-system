@@ -75,7 +75,7 @@ class DocumentQueryResourceTest {
 
     private FiscalDocument seed(EmissionSite site,DocumentType type,int number,long order,LocalDate date,Map<String,Object> data)throws Throwable{
         var series=FiscalSeries.from(site,type,SriEnvironment.TEST);
-        String version=switch(type){case INVOICE,CREDIT_NOTE,DISPATCH_GUIDE->"1.1.0";case DEBIT_NOTE->"1.0.0";case WITHHOLDING_CERTIFICATE->"2.0.0";};
+        String version=switch(type){case INVOICE,PURCHASE_SETTLEMENT,CREDIT_NOTE,DISPATCH_GUIDE->"1.1.0";case DEBIT_NOTE->"1.0.0";case WITHHOLDING_CERTIFICATE->"2.0.0";};
         var generated=keys.generate(date,series,number,"12345678");
         var id=new UUID(namespace.getMostSignificantBits(),order);
         var identity=new DocumentIdentity(id,series,date,String.format(Locale.ROOT,"%09d",number),generated.accessKey(),generated.numericCode(),version);

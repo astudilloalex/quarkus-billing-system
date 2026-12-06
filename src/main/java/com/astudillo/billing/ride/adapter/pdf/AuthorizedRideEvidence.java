@@ -34,7 +34,7 @@ record AuthorizedRideEvidence(String authorizationNumber,OffsetDateTime authoriz
 
             Element embedded=parse(value(authorization,"comprobante").strip().getBytes(StandardCharsets.UTF_8));
             Element signed=parse(signedBytes);
-            String root=switch(series.documentType()){case INVOICE->"factura";case CREDIT_NOTE->"notaCredito";
+            String root=switch(series.documentType()){case INVOICE->"factura";case PURCHASE_SETTLEMENT->"liquidacionCompra";case CREDIT_NOTE->"notaCredito";
                 case DEBIT_NOTE->"notaDebito";case WITHHOLDING_CERTIFICATE->"comprobanteRetencion";case DISPATCH_GUIDE->"guiaRemision";};
             if(!name(embedded).equals(root)||!embedded.getAttribute("version").equals(expected.schemaVersion())||
                     !embedded.getAttribute("id").equals("comprobante")||
@@ -46,7 +46,7 @@ record AuthorizedRideEvidence(String authorizationNumber,OffsetDateTime authoriz
                     !value(header,"codDoc").equals(series.documentType().code())||!value(header,"ruc").equals(series.issuerTaxId())||
                     !value(header,"estab").equals(series.establishmentCode())||!value(header,"ptoEmi").equals(series.emissionPointCode())||
                     !value(header,"secuencial").equals(expected.sequence())||!value(header,"tipoEmision").equals("1"))throw invalid();
-            String info=switch(series.documentType()){case INVOICE->"infoFactura";case CREDIT_NOTE->"infoNotaCredito";
+            String info=switch(series.documentType()){case INVOICE->"infoFactura";case PURCHASE_SETTLEMENT->"infoLiquidacionCompra";case CREDIT_NOTE->"infoNotaCredito";
                 case DEBIT_NOTE->"infoNotaDebito";case WITHHOLDING_CERTIFICATE->"infoCompRetencion";case DISPATCH_GUIDE->"infoGuiaRemision";};
             String date=value(child(embedded,info),series.documentType()==com.astudillo.billing.shared.domain.DocumentType.DISPATCH_GUIDE?
                     "fechaIniTransporte":"fechaEmision");

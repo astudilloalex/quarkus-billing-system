@@ -2,7 +2,7 @@
 
 ## Official registry
 
-The source of truth for the five baseline document schemas is the [SRI
+The source of truth for the five baseline document schemas and the optional type 03 is the [SRI
 electronic billing index](https://www.sri.gob.ec/facturacion-electronica). It
 lists the XML/XSD package releases from February 2022. The separate offline
 technical sheet is version 2.34 (updated July 2026); that is not an XML document
@@ -16,7 +16,7 @@ version.
 | 06 | `guiaRemision` | 1.1.0 | [XML y XSD Guía de Remisión.zip](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/642ba34d-82d0-49d8-9622-5946f8eda268/XML%20y%20XSD%20Gu%C3%ADa%20de%20Remisi%C3%B3n.zip) |
 | 07 | `comprobanteRetencion` | 2.0.0 | [XML y XSD Comprobante de Retención.zip](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/90950fca-73a7-4cfb-9c2d-3142b10435f2/XML%20y%20XSD%20Comprobante%20de%20Retenci%C3%B3n.zip) |
 
-The later purchase-settlement extension #32 uses the separate [XML y XSD
+The purchase-settlement extension #32 uses the separate [XML y XSD
 Liquidación.zip](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/ee386507-04f8-4a45-b9cd-6d4e4c6ac1e6/XML%20y%20XSD%20Liquidaci%C3%B3n.zip)
 release, not an invoice schema. The authoritative XML signature schema is
 [W3C XML Signature core schema](https://www.w3.org/TR/xmldsig-core/xmldsig-core-schema.xsd).
@@ -48,6 +48,7 @@ byte-for-byte classpath copy; original line endings are preserved.
 | Type | Selected schema member (basename) | Archive SHA-256 | XSD SHA-256 |
 | --- | --- | --- | --- |
 | 01 | factura_V1.1.0.xsd | `ba1ff0c4e329fe759c3f88dc75f2975780b315b6eb3d0069071b77c1f26fec03` | `62db9bf0ecceb00ef2b7ed136e59224815e5e5e33c77efc6a0552001e052eb8b` |
+| 03 | LiquidacionCompra_V1.1.0.xsd | `4ecd62bb9be31469a4fa80d16b891ed8e1ee1afd8b4f9a799e3818e9d96dc329` | `58c9cd96edf93d92ef6692cd028e689080257c9ba2941fe04fe1d426ebc4b5b6` |
 | 04 | NotaCredito_V1.1.0.xsd | `9b7e9c1a240ae39a858aa8fbaf91c41c761417e7bd763ccb20ffc0b81ad1bd43` | `379e9f270d71ab4578f130a736c9abe5eb1d7969375ecdef55d2973583ec5ab0` |
 | 05 | NotaDebito_V1.0.0.xsd | `068a70165bf76974fb64ea435d66d927863569083b1a5ce5d017b4f50d21ab14` | `f40323adef667a2d95de75a611272a78b73a7f82711201bd7a7a52d3bb353fd6` |
 | 06 | GuiaRemision_V1.1.0.xsd | `2830d06822b7110f0dd29364320071f5389b8c4471b2c842fe965e38d6c59ba2` | `4777fd94b5f7b108da3db0dd3d2c71d1539ced221cba246ebeaa40fb17f3dee1` |
@@ -64,7 +65,7 @@ hints. They are preserved in the original ZIPs and deliberately rejected as
 issuance documents. The verified synthetic complete wire fixtures are
 separate; their expected results are validated without changing the official XSD.
 
-All five selected XSDs import the relative `xmldsig-core-schema.xsd` and
+All six selected XSDs import the relative `xmldsig-core-schema.xsd` and
 declare a single enveloped Signature with `minOccurs="0"` (default
 `maxOccurs="1"`). Thus the unsigned document receives **FULL_SCHEMA**
 validation; a signed document must also receive full validation and contain
@@ -74,8 +75,8 @@ enforce signing and the subsequent complete validation. The actual schemas
 require issuer RUC to match `[0-9]{10}001`; this is an XSD field constraint,
 not an inferred RUC checksum or a substitute for official identification.
 
-The original type-03 purchase ZIP has also been recovered, but enrollment in
-the production registry belongs to the later purchase-settlement story.
+The optional type-03 1.1.0 original archive/member/example are pinned and
+enrolled in the same production registry without changing their bytes.
 Missing/altered schema bytes or unlisted dependencies still fail closed.
 
 ## Adapter decisions and comparison
@@ -128,6 +129,6 @@ Signature schema through its pinned DTD dependency chain, then demonstrates
 that an empty signature fails the original schema constraints. The synthetic schemas in the mechanics tests remain distinct from the six
 official packages. The official-archive test compares exact ZIP/member
 hashes, verifies the original template distinction, then validates one
-complete synthetic sample and a reserialized wire tree per baseline type.
+complete synthetic sample and a reserialized wire tree per selected type.
 Missing required RUC and wrong version are rejected. The exact provider
 field and escaped UTF-8 are tested within the original schema constraints.

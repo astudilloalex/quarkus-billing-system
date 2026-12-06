@@ -66,9 +66,9 @@ class SigningAdapterTest {
         // The actual production signer preserves the signed fiscal root for
         // each complete baseline fixture; validate with the unchanged XSDs.
         for(var type:DocumentType.values()){
-            String name=switch(type){case INVOICE->"invoice";case CREDIT_NOTE->"credit-note";case DEBIT_NOTE->"debit-note";
+            String name=switch(type){case INVOICE->"invoice";case PURCHASE_SETTLEMENT->"purchase-settlement";case CREDIT_NOTE->"credit-note";case DEBIT_NOTE->"debit-note";
                 case DISPATCH_GUIDE->"dispatch-guide";case WITHHOLDING_CERTIFICATE->"withholding";};
-            String version=switch(type){case INVOICE,CREDIT_NOTE,DISPATCH_GUIDE->"1.1.0";case DEBIT_NOTE->"1.0.0";case WITHHOLDING_CERTIFICATE->"2.0.0";};
+            String version=switch(type){case INVOICE,PURCHASE_SETTLEMENT,CREDIT_NOTE,DISPATCH_GUIDE->"1.1.0";case DEBIT_NOTE->"1.0.0";case WITHHOLDING_CERTIFICATE->"2.0.0";};
             byte[] fixture;
             try(var source=getClass().getClassLoader().getResourceAsStream("sri/verified-fixtures/"+name+".xml")){
                 assertNotNull(source);fixture=source.readAllBytes();
@@ -80,7 +80,7 @@ class SigningAdapterTest {
                     fiscalXml.validate(type,version,signed.bytes(),FiscalXml.Stage.SIGNED)));
             var matcher=java.util.regex.Pattern.compile("<claveAcceso>([0-9]{49})</claveAcceso>").matcher(new String(fixture,StandardCharsets.UTF_8));
             assertTrue(matcher.find());
-            String root=switch(type){case INVOICE->"factura";case CREDIT_NOTE->"notaCredito";case DEBIT_NOTE->"notaDebito";
+            String root=switch(type){case INVOICE->"factura";case PURCHASE_SETTLEMENT->"liquidacionCompra";case CREDIT_NOTE->"notaCredito";case DEBIT_NOTE->"notaDebito";
                 case DISPATCH_GUIDE->"guiaRemision";case WITHHOLDING_CERTIFICATE->"comprobanteRetencion";};
             IndependentSignatureCheck.assertFiscalProfile(signed.bytes(),identityA.certificate(),signed.signedAt(),matcher.group(1),root,version);
         }

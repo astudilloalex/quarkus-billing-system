@@ -360,7 +360,7 @@ paths:
         - {name: issuerId, in: query, schema: {type: string, format: uuid}}
         - {name: establishmentId, in: query, schema: {type: string, format: uuid}}
         - {name: emissionPointId, in: query, schema: {type: string, format: uuid}}
-        - {name: documentType, in: query, schema: {type: string, enum: [INVOICE, CREDIT_NOTE, DEBIT_NOTE, DISPATCH_GUIDE, WITHHOLDING_CERTIFICATE]}, example: INVOICE}
+        - {name: documentType, in: query, schema: {type: string, enum: [INVOICE, PURCHASE_SETTLEMENT, CREDIT_NOTE, DEBIT_NOTE, DISPATCH_GUIDE, WITHHOLDING_CERTIFICATE]}, example: INVOICE}
         - {name: status, in: query, schema: {type: string, enum: [QUEUED, PROCESSING, RECEIVED, AUTHORIZED, REJECTED, REVIEW_REQUIRED, CANCELLED]}, example: AUTHORIZED}
         - {name: accessKey, in: query, schema: {type: string, pattern: '^[0-9]{49}$'}}
         - {name: issuedFrom, in: query, schema: {type: string, format: date}, example: '2025-02-07', description: Inclusive issue-date lower bound.}
@@ -526,6 +526,42 @@ paths:
         '403': {description: Administrator permission required.}
         '422': {$ref: '#/components/responses/ValidationFailure'}
 
+  /api/v1/purchase-settlements:
+    post:
+      summary: Accept an identified-supplier purchase settlement (optional type 03)
+      description: Writer or admin. Shared issuance workflow, selected 1.1.0 contract. Ordinary VAT-only profile, explicit payment terms. Current guide mapping; original official XSD pin remains required.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: Prefer, in: header, schema: {type: string, example: 'wait=5'}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PurchaseSettlementRequest'}
+            example:
+              issuerId: '00000000-0000-4000-8000-000000000010'
+              emissionPointId: '00000000-0000-4000-8000-000000000012'
+              issueDate: '2025-02-07'
+              supplier: {identificationTypeCode: '05', identificationNumber: '0100000000', legalName: Proveedor Sintético, address: Synthetic address}
+              lines:
+                - productCode: PURCHASE-01
+                  description: Synthetic supplied goods
+                  quantity: 2
+                  unitPrice: 25.50
+                  discount: 1.00
+                  taxes: [{taxCode: '2', rateCode: '4', rate: 15, taxableBase: 50.00, amount: 7.50}]
+              payments: [{methodCode: '19', amount: 57.50, term: 30, timeUnit: DAYS}]
+      responses:
+        '202': {description: Accepted or replayed document., content: {application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}}}
+        '200': {description: Observed final decision within the requested wait., content: {application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}}}
+        '400': {description: Malformed envelope or missing idempotency key.}
+        '401': {description: Authentication required.}
+        '403': {description: Writer/admin required.}
+        '404': {description: Missing or foreign issuer/site.}
+        '409': {description: Idempotency or configuration conflict.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+
 components:
   securitySchemes:
     bearerAuth:
@@ -534,6 +570,43 @@ components:
       bearerFormat: JWT
       description: OIDC access token with a tenant_id UUID and billing realm roles.
   schemas:
+    PurchaseSettlementRequest:
+      type: object
+      additionalProperties: false
+      required: [issuerId, emissionPointId, issueDate, supplier, lines, payments]
+      properties:
+        issuerId: {type: string, format: uuid}
+        emissionPointId: {type: string, format: uuid}
+        issueDate: {type: string, format: date}
+        supplier:
+          type: object
+          additionalProperties: false
+          required: [identificationTypeCode, identificationNumber, legalName]
+          properties:
+            identificationTypeCode: {type: string, enum: ['04', '05', '06', '08']}
+            identificationNumber: {type: string, minLength: 1, maxLength: 20}
+            legalName: {type: string, minLength: 1, maxLength: 300}
+            address: {type: string, minLength: 1, maxLength: 300}
+            email: {type: string, minLength: 1, maxLength: 254}
+            phone: {type: string, minLength: 1, maxLength: 30}
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: {$ref: '#/components/schemas/FiscalSaleLine'}
+        payments:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            allOf:
+              - {$ref: '#/components/schemas/FiscalPayment'}
+              - {required: [term, timeUnit]}
+        additionalFields:
+          type: array
+          maxItems: 14
+          items: {$ref: '#/components/schemas/NamedFiscalField'}
+
     WebhookEventType:
       type: string
       enum: [document.queued, document.processing, document.received, document.authorized, document.rejected, document.review-required, document.cancelled]
@@ -694,7 +767,7 @@ components:
       required: [id, documentType, status, accessKey]
       properties:
         id: {type: string, format: uuid}
-        documentType: {type: string, enum: [INVOICE, CREDIT_NOTE, DEBIT_NOTE, WITHHOLDING_CERTIFICATE, DISPATCH_GUIDE]}
+        documentType: {type: string, enum: [INVOICE, PURCHASE_SETTLEMENT, CREDIT_NOTE, DEBIT_NOTE, WITHHOLDING_CERTIFICATE, DISPATCH_GUIDE]}
         status: {type: string, enum: [QUEUED, PROCESSING, RECEIVED, AUTHORIZED, REJECTED, REVIEW_REQUIRED, CANCELLED]}
         accessKey: {type: string, pattern: '^[0-9]{49}$'}
     FiscalParty:
@@ -1011,7 +1084,7 @@ components:
         issuerId: {type: string, format: uuid}
         establishmentId: {type: string, format: uuid}
         emissionPointId: {type: string, format: uuid}
-        documentType: {type: string, enum: [INVOICE, CREDIT_NOTE, DEBIT_NOTE, DISPATCH_GUIDE, WITHHOLDING_CERTIFICATE]}
+        documentType: {type: string, enum: [INVOICE, PURCHASE_SETTLEMENT, CREDIT_NOTE, DEBIT_NOTE, DISPATCH_GUIDE, WITHHOLDING_CERTIFICATE]}
         status: {type: string, enum: [QUEUED, PROCESSING, RECEIVED, AUTHORIZED, REJECTED, REVIEW_REQUIRED, CANCELLED]}
         environment: {type: string, enum: [TEST, PRODUCTION]}
         issueDate: {type: string, format: date}

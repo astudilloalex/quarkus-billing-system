@@ -10,6 +10,7 @@ public final class DocumentParties {
         var data=document.snapshot().fiscalData();var result=new LinkedHashSet<String>();
         switch(document.identity().series().documentType()){
             case INVOICE,CREDIT_NOTE,DEBIT_NOTE -> collect(data.get("buyer"),result);
+            case PURCHASE_SETTLEMENT -> collect(data.get("supplier"),result);
             case WITHHOLDING_CERTIFICATE -> collect(data.get("withheldParty"),result);
             case DISPATCH_GUIDE -> {
                 if(data.get("recipients") instanceof List<?> recipients)recipients.forEach(party->collect(party,result));

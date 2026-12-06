@@ -138,8 +138,8 @@ public class SalesValidation {
         var items=new ArrayList<>(named(root,"additionalFields",14));var names=new HashSet<String>();
         for(var item:items){
             String normalized=item.name().strip().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]","");
-            // Reserve known provider spellings without asserting which one the
-            // current official Annex 26 uses. The XML adapter enforces its verified exact name.
+            // Annex 26 uses "RUC Proveedor". Reserve that managed name and
+            // legacy aliases; only the trusted XML configuration supplies it.
             if(Set.of("rucproveedor","rucproveedorsistema","rucproveedordelsistema").contains(normalized))
                 throw root.invalid("additionalFields","Provider identification is supplied only by trusted configuration.");
             names.add(item.name().strip().toLowerCase(Locale.ROOT));

@@ -9,6 +9,7 @@ record SriXmlDefinition(DocumentType type,String root,String version,String info
         if(type==null) throw new FiscalXmlFailure(UNSUPPORTED_CONTRACT,"A supported fiscal document type is required.");
         var definition=switch(type) {
             case INVOICE -> new SriXmlDefinition(type,"factura","1.1.0","infoFactura");
+            case PURCHASE_SETTLEMENT -> new SriXmlDefinition(type,"liquidacionCompra","1.1.0","infoLiquidacionCompra");
             case CREDIT_NOTE -> new SriXmlDefinition(type,"notaCredito","1.1.0","infoNotaCredito");
             case DEBIT_NOTE -> new SriXmlDefinition(type,"notaDebito","1.0.0","infoNotaDebito");
             case DISPATCH_GUIDE -> new SriXmlDefinition(type,"guiaRemision","1.1.0","infoGuiaRemision");

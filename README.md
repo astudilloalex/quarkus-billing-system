@@ -338,6 +338,7 @@ identity, state and event instants are separate typed columns.
 | Type | SRI code |
 | --- | --- |
 | INVOICE | 01 |
+| PURCHASE_SETTLEMENT (optional #32) | 03 |
 | CREDIT_NOTE | 04 |
 | DEBIT_NOTE | 05 |
 | DISPATCH_GUIDE | 06 |
@@ -501,5 +502,7 @@ not an HTTP transport status.
 receivers. [Operations](docs/operations.md) documents admin audit, correlation,
 health and metric series. The three optional extensions are tracked
 individually: #32 purchase settlements (type 03), #33 explicit email delivery,
-and #34 tenant SSE. They are not inferred to be part of the five-route core
-contract. See the [parity matrix](docs/migration-coverage.md).
+and #34 tenant SSE. The [type 03 extension](docs/purchase-settlements.md)
+adds POST /api/v1/purchase-settlements, with its own byte-pinned type-03 source
+mapping and verified supplier fixture. These extensions
+are not inferred to be part of the five-route core contract. See the [parity matrix](docs/migration-coverage.md).

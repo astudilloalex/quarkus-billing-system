@@ -203,7 +203,10 @@ current guide/Annex 26 and printed representation requirements, actual
 dated tax catalog coverage, configured issuer/credential/number cutover,
 and the selected environment/endpoints. Any live SRI submission is a
 separate operator action. The [parity matrix](migration-coverage.md) states
-intentional scope decisions, including optional #32, #33 and #34.
+intentional scope decisions. In addition to the five core routes, optional
+#32 adds POST /purchase-settlements with its own [supplier fixture and
+mapping](purchase-settlements.md); the original type-03 schema and complete
+unsigned/signed fixture are verified. #33 and #34 are separately tracked extensions.
 
 
 ### Recorded packaged check

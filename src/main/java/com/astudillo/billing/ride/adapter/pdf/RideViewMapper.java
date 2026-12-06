@@ -31,6 +31,7 @@ final class RideViewMapper {
         var sections=new ArrayList<Section>();
         String title=switch(document.identity().series().documentType()){
             case INVOICE -> {invoice(data,sections);yield "FACTURA";}
+            case PURCHASE_SETTLEMENT -> {purchase(data,sections);yield "LIQUIDACIÓN DE COMPRA";}
             case CREDIT_NOTE -> {credit(data,sections);yield "NOTA DE CRÉDITO";}
             case DEBIT_NOTE -> {debit(data,sections);yield "NOTA DE DÉBITO";}
             case WITHHOLDING_CERTIFICATE -> {withholding(data,sections);yield "COMPROBANTE DE RETENCIÓN";}
@@ -49,6 +50,16 @@ final class RideViewMapper {
         data.opt("dispatchGuideNumber").ifPresent(value->sections.add(new Section("Dispatch reference",List.of(fact("Dispatch guide",value)),List.of())));
         sections.add(new Section("Invoice items",List.of(),List.of(saleLines(data.rows("lines")))));
         sections.add(new Section("Taxes and totals",List.of(fact("Subtotal",data.money("subtotal")),
+                fact("Total discount",data.money("totalDiscount")),fact("Total (Importe total)","USD "+data.money("total"))),
+                List.of(taxes("Tax groups",data.rows("taxTotals")))));
+        sections.add(new Section("Payments",List.of(),List.of(new Table("Payment allocations",List.of("Method code","Amount","Term"),
+                data.rows("payments").stream().map(row->row(row.text("methodCode"),row.money("amount"),
+                        row.optDecimal("term").map(value->value+" "+row.text("timeUnit")).orElse(""))).toList()))));
+    }
+    private static void purchase(Values data,List<Section> sections){
+        sections.add(new Section("Supplier (Proveedor)",party(data.object("supplier")),List.of()));
+        sections.add(new Section("Purchase items",List.of(),List.of(saleLines(data.rows("lines")))));
+        sections.add(new Section("Purchase taxes and totals",List.of(fact("Subtotal",data.money("subtotal")),
                 fact("Total discount",data.money("totalDiscount")),fact("Total (Importe total)","USD "+data.money("total"))),
                 List.of(taxes("Tax groups",data.rows("taxTotals")))));
         sections.add(new Section("Payments",List.of(),List.of(new Table("Payment allocations",List.of("Method code","Amount","Term"),

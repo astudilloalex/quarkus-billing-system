@@ -28,8 +28,9 @@ claim to perform them again.
 
 No client-provided markup is interpolated as HTML. The checked Qute HTML
 template escapes strings; the only resource URI is the generated access-key
-image. The renderer rejects other resource locations and reads embedded
-TrueType fonts from the classpath. Both fonts are registered as embedded
+image. The renderer accepts only the pinned library's packaged default CSS and
+the generated symbol; it rejects other resource locations and reads
+embedded TrueType fonts from the classpath. Both fonts are registered as embedded
 Unicode fonts directly from their packaged bytes. HTML assembly, XML evidence
 checks, barcode generation and PDF layout execute on a worker thread. No
 database transaction surrounds that work.

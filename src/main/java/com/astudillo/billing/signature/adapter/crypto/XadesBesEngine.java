@@ -44,7 +44,7 @@ final class XadesBesEngine {
     static final String DS=XMLSignature.XMLNS;
     static final String XADES="http://uri.etsi.org/01903/v1.3.2#";
     static final String SIGNED_PROPERTIES_TYPE="http://uri.etsi.org/01903#SignedProperties";
-    private static final Map<String,String> ROOT_CODES=Map.of("factura","01","notaCredito","04","notaDebito","05",
+    private static final Map<String,String> ROOT_CODES=Map.of("factura","01","liquidacionCompra","03","notaCredito","04","notaDebito","05",
             "guiaRemision","06","comprobanteRetencion","07");
     private final Clock clock;
 

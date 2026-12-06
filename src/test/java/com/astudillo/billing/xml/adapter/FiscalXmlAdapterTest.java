@@ -37,7 +37,7 @@ class FiscalXmlAdapterTest {
     private static final String SCHEMA_RESOURCE="sri/test/root.xsd";
 
     @Test
-    void allFiveWireRootsUseSnapshotIdentityOrderedBodyAndEscapedText() throws Exception {
+    void allWireRootsUseSnapshotIdentityOrderedBodyAndEscapedText() throws Exception {
         var serializer=new FiscalXmlSerializer(new ProviderRucPolicy(Optional.empty(),Optional.empty(),false));
         for(var type:DocumentType.values()) {
             var doc=accepted(type);
@@ -225,7 +225,7 @@ class FiscalXmlAdapterTest {
     }
 
     @Test
-    void originalOfficialArchivesAndFiveCompleteWireModelsValidateOffline() throws Exception {
+    void originalOfficialArchivesAndSixCompleteWireModelsValidateOffline() throws Exception {
         Properties manifest=new Properties();
         try(var stream=FiscalXmlAdapterTest.class.getClassLoader().getResourceAsStream("sri/official-source-manifest.properties")){
             assertNotNull(stream);manifest.load(new InputStreamReader(stream,StandardCharsets.UTF_8));
@@ -312,7 +312,7 @@ class FiscalXmlAdapterTest {
 
     private static FiscalDocument accepted(DocumentType type) {return accepted(type,DATE);}
     private static FiscalDocument accepted(DocumentType type,LocalDate date) {
-        String version=switch(type){case INVOICE,CREDIT_NOTE,DISPATCH_GUIDE->"1.1.0";case DEBIT_NOTE->"1.0.0";case WITHHOLDING_CERTIFICATE->"2.0.0";};
+        String version=switch(type){case INVOICE,PURCHASE_SETTLEMENT,CREDIT_NOTE,DISPATCH_GUIDE->"1.1.0";case DEBIT_NOTE->"1.0.0";case WITHHOLDING_CERTIFICATE->"2.0.0";};
         var series=new FiscalSeries(UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),TAX_ID,"001","002",type,SriEnvironment.TEST);
         String key=AccessKey.generate(date,type,TAX_ID,SriEnvironment.TEST,"001","002",10,"01234567");
         var identity=new DocumentIdentity(UUID.randomUUID(),series,date,"000000010",key,"01234567",version);
@@ -328,6 +328,8 @@ class FiscalXmlAdapterTest {
             case INVOICE->List.of(group("infoFactura",date("fechaEmision",DATE),text("razonSocialComprador",ESCAPED),
                     decimal("importeTotal",new BigDecimal("12.50"),2)),group("detalles",group("detalle",text("descripcion",ESCAPED),
                             decimal("cantidad",BigDecimal.ONE,6),decimal("precioUnitario",new BigDecimal("12.50"),6))));
+            case PURCHASE_SETTLEMENT->List.of(group("infoLiquidacionCompra",date("fechaEmision",DATE),
+                    text("razonSocialProveedor",ESCAPED)),group("detalles",group("detalle",text("descripcion",ESCAPED))));
             case CREDIT_NOTE->List.of(group("infoNotaCredito",date("fechaEmision",DATE),text("motivo",ESCAPED)),
                     group("detalles",group("detalle",text("descripcion",ESCAPED))));
             case DEBIT_NOTE->List.of(group("infoNotaDebito",date("fechaEmision",DATE)),

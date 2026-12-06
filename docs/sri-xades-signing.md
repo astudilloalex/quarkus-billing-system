@@ -90,6 +90,6 @@ issuer or government service is involved.
 The actual scoped signer validates both complete synthetic invoices against
 the original factura 1.1.0 schema before signing and validates the
 serialized signatures afterward. It also signs and independently verifies
-one complete fixture for each of the five original baseline XSDs, with
+one complete fixture for each of the six original selected XSDs (including optional type 03), with
 FULL_SCHEMA before and after signing. The synthetic fixture and signature
 are offline evidence, not a government authorization.
