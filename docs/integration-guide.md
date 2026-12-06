@@ -142,7 +142,8 @@ curl -i -X POST "$BASE/documents/$DOC_ID/reconcile" -H "Authorization: Bearer $T
 ```
 
 202 means scheduled/already outstanding, not immediate SRI authorization.
-It never repeats reception. Ineligible states return 409. Official refusal
+An uncertain submission that reaches review can use the separate
+[controlled resubmission command](issuance-recovery.md#controlled-resubmission). Ineligible states return 409. Official refusal
 and original SRI Spanish messages are document evidence, not HTTP errors.
 The API's problem details include stable code and field errors (400 malformed,
 401 missing/invalid auth, 403 role/tenant inactive, 404 foreign/missing,

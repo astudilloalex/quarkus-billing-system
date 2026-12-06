@@ -94,8 +94,8 @@ part of final official acceptance.
 
 The pinned reference's [retry and synchronization flows](https://github.com/AngeloBarzolaVillamar/open-api-facturacion-sri/blob/b41a7c79ba3fb2f0977efd3065bc126e1d9651ac/src/modules/sri/sri.service.ts)
 may resend a stored signed XML for pending or returned records. This
-migration intentionally never repeats a marked reception; lookup-only
-reconciliation is story #19. Non-retryable local XML/signing preparation
+automatic worker recovers a marked issuance by authorization lookup. Operators can
+request a [controlled resubmission](#controlled-resubmission) for an unresolved transmission. Non-retryable local XML/signing preparation
 failures move the document to REVIEW_REQUIRED with a bounded review reason
 and without transmission. Technical transaction failures can still use the
 durable job retry budget; a persisted marker always survives that retry.
@@ -155,10 +155,55 @@ requires a never-claimed **original** issuance, not a retry that is QUEUED.
 
 Missing/foreign document: 404; missing command permission: 403; otherwise
 ineligible (including a marked, RECEIVED, terminal or initial active
-issuance): 409 `ISSUANCE_RETRY_NOT_ELIGIBLE`. Once the marker exists, only
-[authorization reconciliation](authorization-reconciliation.md) is safe.
+issuance): 409 `ISSUANCE_RETRY_NOT_ELIGIBLE`. A possible previous reception goes through
+[authorization reconciliation](authorization-reconciliation.md).
 Ordinary replay of the original issuing endpoint with the same
 Idempotency-Key remains read-only and does not retry anything.
+
+## Controlled resubmission
+
+After automatic reconciliation leaves an uncertain transmission in `REVIEW_REQUIRED`,
+a billing writer or admin can request one recovery attempt:
+
+```http
+POST /api/v1/documents/{id}/resubmit
+Authorization: Bearer <token>
+Idempotency-Key: <unique recovery command key>
+```
+
+The command takes no body. HTTP 202 returns the existing document status and Location.
+Retry the HTTP command with the **same** key after a timeout. Its result remains
+idempotent after completion. A new key during an outstanding recovery returns 409.
+An operator can request a new cycle after an inconclusive cycle ends if the document
+still meets the eligibility checks. The original issuer job must have finished.
+
+A fresh lookup must return the original key and explicitly report zero records.
+The worker then takes a separate durable permit and sends the stored signed bytes
+to the original environment. A process that loses its lease resumes with lookup.
+The committed permit can be consumed only once per command. The original marker,
+number, access key, signature and document ID are retained. Track the document at
+its Location until authorization or review. A recovery receipt starts a bounded
+authorization polling budget, including when the first lookup used the last attempt.
+
+| SRI evidence | Operator action |
+| --- | --- |
+| Authorized or definitively refused | Use the correlated authorization result. |
+| Received, in process (70), or key registered (43) | Consult the existing key. |
+| Sequence registered (45) | Check the issuer's sequence and the corresponding SRI registration. |
+| Lost response with an empty lookup and no registration evidence | Request controlled resubmission of the original XML. |
+| Lookup failed, malformed, or returned conflicting evidence | Inspect the lookup result and resolve the uncertainty. |
+
+Recovery attempts are recorded in `billing.authorization_lookup_progress` with
+the actor, job, hashed command key, send token, timestamp, classified receipt
+and SRI messages. A positive or contradictory authorization record blocks future
+resubmissions even if a later lookup is empty. Older lookup rows retain only
+their last classification. When reviewing a historical incident, use any known
+SRI processing or registration response as grounds to continue lookup.
+
+The SRI offline biller manual describes resending after transmission without a
+response (section 9.2.1, p. 92). Technical sheet 2.34 covers registered keys and
+sequences, waiting on code 70, uniqueness, and a single authorized result
+(pp. 37–39 and 142). [Offline biller manual](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/e8348f86-ea45-45fa-8b14-214adebca38a/Manual%2Bde%2BUsuario%2BFacturador%2BElectr%EF%BF%BDnico%2BGratuito%2BOffline.pdf#page=92) · [SRI technical sheet](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/f8d9bb36-5632-4f96-b463-b9265b55338c/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.34.pdf#page=37)
 
 ## Local verification
 

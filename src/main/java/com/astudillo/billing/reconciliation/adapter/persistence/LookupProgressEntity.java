@@ -18,7 +18,16 @@ public class LookupProgressEntity {
     @Enumerated(EnumType.STRING) @Column(name="last_outcome") LookupProgress.Outcome lastOutcome;
     @Column(name="updated_at") Instant updatedAt;
 
+    @Column(name="resend_key_sha256") String resendKey;
+    @Column(name="resend_token") UUID resendToken;
+    @Column(name="resend_started_at") Instant resendStartedAt;
+    @Column(name="resend_attempt") Integer resendAttempt;
+    @Column(name="resend_messages") String resendMessages;
+    @Column(name="resend_result") String resendResult;
+    @Column(name="blocks_resend") boolean blocksResend;
+
     LookupProgress toDomain(){
-        return new LookupProgress(jobId,tenantId,documentId,startedAt,requestedBy,lastAttemptAt,attemptCount,lastOutcome,updatedAt);
+        return new LookupProgress(jobId,tenantId,documentId,startedAt,requestedBy,lastAttemptAt,attemptCount,lastOutcome,updatedAt,resendKey!=null && resendToken==null,
+                resendStartedAt,resendAttempt==null ? 0 : resendAttempt);
     }
 }

@@ -79,8 +79,8 @@ even if reception may have happened; it does not create a new reception.
 3. For SRI timeouts, inspect `billing_sri_outcomes_total` with
    `outcome="read_timeout"` and operation. Correlate the structured
    JOB_ATTEMPT, SRI_OUTCOME and JOB_OUTCOME by correlation/job UUID.
-   Do not resend a receipt when the durable marker says reception may
-   have started. Use authorized reconciliation for uncertain work.
+   Use authorization reconciliation for uncertain work. If the document reaches
+   review without registration evidence, use the [controlled recovery command](issuance-recovery.md#controlled-resubmission).
 4. For terminal issuance failure, inspect the document status, local review
    reason and the scoped issuance job's last failure/state. Before the
    reception marker it should be REVIEW_REQUIRED; after it, authorization
