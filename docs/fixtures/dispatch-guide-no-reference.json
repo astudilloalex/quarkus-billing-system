@@ -1,0 +1,62 @@
+{
+  "issuerId": "00000000-0000-4000-8000-000000000010",
+  "emissionPointId": "00000000-0000-4000-8000-000000000012",
+  "issueDate": "2026-04-08",
+  "departureAddress": "Warehouse A, Cuenca",
+  "carrier": {
+    "identificationTypeCode": "04",
+    "identificationNumber": "0100000000003",
+    "legalName": "Synthetic Carrier"
+  },
+  "vehiclePlate": "ABC1234",
+  "transportStartDate": "2026-04-08",
+  "transportEndDate": "2026-04-09",
+  "recipients": [
+    {
+      "identificationTypeCode": "04",
+      "identificationNumber": "0100000000001",
+      "legalName": "Synthetic Receiving Company",
+      "address": "Fixture destination A",
+      "transferReason": "Delivery of goods",
+      "route": "Cuenca - Azogues",
+      "destinationEstablishmentCode": "003",
+      "customsDocument": "SYNTHETIC-001",
+      "email": "recipient@example.invalid",
+      "items": [
+        {
+          "productCode": "SHIP-A",
+          "auxiliaryCode": "0001",
+          "description": "Fixture crate",
+          "quantity": 2.5,
+          "attributes": [
+            {
+              "name": "Packing",
+              "value": "Crate"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "identificationTypeCode": "05",
+      "identificationNumber": "0100000000",
+      "legalName": "Synthetic Recipient",
+      "address": "Fixture destination B",
+      "transferReason": "Delivery of different goods",
+      "phone": "0000000000",
+      "items": [
+        {
+          "productCode": "SHIP-B",
+          "description": "Fixture package",
+          "quantity": 3.125
+        }
+      ]
+    }
+  ],
+  "additionalFields": [
+    {
+      "name": "Shipment",
+      "value": "Synthetic local example"
+    }
+  ]
+}
