@@ -9,7 +9,7 @@ English error contract applies. Each nested source retains its own taxes,
 withholdings and payment; duplicate source type/number pairs are rejected.
 
 Sources:
-[SRI offline sheet 2.32, ATS format 2.0.0, Annex 10](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/29562323-2e76-42f5-abb6-cb7ac542c3c6/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.32.pdf#page=106),
+[SRI current offline sheet 2.34, ATS format 2.0.0, Annex 10](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/f8d9bb36-5632-4f96-b463-b9265b55338c/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.34.pdf#page=106),
 [official ATS technical sheet tables 5, 14 and 15](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/72d717c2-88ed-47b7-baba-50b87b7198b7/Ficha%20Tecnica%20Transaccional%20Simplificado%20ATS.pdf#page=81),
 [pinned reference XML mapping](https://github.com/AngeloBarzolaVillamar/open-api-facturacion-sri/blob/b41a7c79ba3fb2f0977efd3065bc126e1d9651ac/src/modules/sri/services/xml-builder.service.ts#L460-L581).
 
@@ -53,7 +53,7 @@ recording/authorization data, payment location, subtotal, total,
 `impuestosDocSustento/impuestoDocSustento`, `retenciones/retencion`,
 and one `pagos/pago` with the source method and total. No first-row-wins
 header or flat row replication. `formaPago` follows the pinned reference
-and other document profiles; actual original XSD is authoritative for
+and the unchanged original ATS 2.0.0 schema for
 capitalization/order. Original tax and withheld tax use distinct fields.
 
 The domestic fixture has source totals 115.00 and 57.50, two and one
@@ -70,6 +70,6 @@ additional-field policy.
 Tests exercise real PostgreSQL/OIDC, actual mapper and scoped PKCS12 signer,
 loopback reception and authorization, domestic/foreign ID conditions,
 grouped sources, duplicate and invalid data rejection before numbering.
-The original ATS 2.0.0 archive and current technical guide are still
-required. Synthetic serialization/validation test boundaries are not
-official schemas or a claim of production XSD validity.
+The original ATS 2.0.0 archive/member and current guide are byte-pinned;
+actual unsigned/signed documents pass the production XML validation and
+signing bridge. These are local synthetic authorizations, not live SRI.

@@ -983,7 +983,7 @@ class IssuanceWorkflowTest {
         assertEquals(DocumentType.WITHHOLDING_CERTIFICATE,accepted.identity().series().documentType());
         assertEquals("07",accepted.identity().accessKey().substring(8,10));
         assertEquals(new BigDecimal("15.60"),accepted.snapshot().fiscalData().get("totalWithheld"));
-        var xml=xmlDocument(UnvalidatedWireFixture.serialize(accepted,withholdingMapper));
+        var xml=xmlDocument(VerifiedWireFixture.serialize(accepted,withholdingMapper));
         assertEquals("comprobanteRetencion",xml.getDocumentElement().getTagName());assertEquals("2.0.0",xml.getDocumentElement().getAttribute("version"));
         assertEquals("02/2025",xmlText(xml,"periodoFiscal"));assertEquals("NO",xmlText(xml,"parteRel"));
         assertEquals("04",xmlText(xml,"tipoIdentificacionSujetoRetenido"));assertEquals(0,xml.getElementsByTagName("tipoSujetoRetenido").getLength());
@@ -1009,7 +1009,7 @@ class IssuanceWorkflowTest {
         assertEquals(1,countJobs(accepted.identity().id(),ISSUANCE));assertEquals(1,sri.receptions.get());
 
         var foreign=postFiscalDocument(token,"foreign-id-withholding-"+UUID.randomUUID(),invoiceFixture("withholding-foreign-id.json"),route);
-        var foreignXml=xmlDocument(UnvalidatedWireFixture.serialize(foreign,withholdingMapper));
+        var foreignXml=xmlDocument(VerifiedWireFixture.serialize(foreign,withholdingMapper));
         assertEquals("08",xmlText(foreignXml,"tipoIdentificacionSujetoRetenido"));assertEquals("02",xmlText(foreignXml,"tipoSujetoRetenido"));
         assertEquals("EXT000001",xmlText(foreignXml,"identificacionSujetoRetenido"));
         assertEquals(1,foreignXml.getElementsByTagName("docSustento").getLength());assertEquals("01",xmlText(foreignXml,"pagoLocExt"));
