@@ -1056,7 +1056,7 @@ class IssuanceWorkflowTest {
         var accepted=postFiscalDocument(token,key,body,route);
         assertEquals(DocumentType.DISPATCH_GUIDE,accepted.identity().series().documentType());
         assertEquals("0804202606",accepted.identity().accessKey().substring(0,10));
-        var xml=xmlDocument(UnvalidatedWireFixture.serialize(accepted,guideMapper));
+        var xml=xmlDocument(VerifiedWireFixture.serialize(accepted,guideMapper));
         assertEquals("guiaRemision",xml.getDocumentElement().getTagName());assertEquals("1.1.0",xml.getDocumentElement().getAttribute("version"));
         assertEquals("08/04/2026",xmlText(xml,"fechaIniTransporte"));assertEquals("09/04/2026",xmlText(xml,"fechaFinTransporte"));
         assertEquals("ABC1234",xmlText(xml,"placa"));assertEquals("0100000000003",xmlText(xml,"rucTransportista"));
@@ -1084,7 +1084,7 @@ class IssuanceWorkflowTest {
         assertEquals(AUTHORIZED,document(accepted).state());assertEquals(1,authorizedArtifactCount(accepted));
 
         var without=postFiscalDocument(token,"guide-no-reference-"+UUID.randomUUID(),invoiceFixture("dispatch-guide-no-reference.json"),route);
-        var noReference=xmlDocument(UnvalidatedWireFixture.serialize(without,guideMapper));
+        var noReference=xmlDocument(VerifiedWireFixture.serialize(without,guideMapper));
         assertEquals(2,noReference.getElementsByTagName("destinatario").getLength());assertEquals(0,noReference.getElementsByTagName("codDocSustento").getLength());
         assertEquals(0,noReference.getElementsByTagName("numDocSustento").getLength());assertEquals(0,noReference.getElementsByTagName("importeTotal").getLength());
         runMappedDocument(without,guideMapper);assertEquals(RECEIVED,document(without).state());
