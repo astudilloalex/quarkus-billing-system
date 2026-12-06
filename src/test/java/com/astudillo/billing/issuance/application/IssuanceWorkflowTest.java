@@ -4,6 +4,7 @@ import com.astudillo.billing.artifact.application.ArtifactRepository;
 import com.astudillo.billing.artifact.domain.*;
 import com.astudillo.billing.certificate.application.*;
 import com.astudillo.billing.document.application.DocumentRepository;
+import com.astudillo.billing.document.application.DocumentSearch;
 import com.astudillo.billing.document.domain.*;
 import com.astudillo.billing.issuance.adapter.http.FixtureIssuanceResource;
 import com.astudillo.billing.issuance.domain.*;
@@ -432,7 +433,7 @@ class IssuanceWorkflowTest {
                 .body(body).post("/api/v1/fixture-issuance").then().statusCode(202).body("status",equalTo("QUEUED")).extract();
         String id=initial.path("id");
         String location="/api/v1/documents/"+id;
-        assertTrue(initial.header("Location").endsWith(location));
+        assertEquals(location,URI.create(initial.header("Location")).getPath());
         given().auth().oauth2(token).get(location).then().statusCode(200).body("id",equalTo(id),"documentType",equalTo("INVOICE"));
         given().auth().oauth2(foreign).get(location).then().statusCode(404);
         given().auth().oauth2(token).contentType("application/json").body(body).post("/api/v1/fixture-issuance")
@@ -547,6 +548,9 @@ class IssuanceWorkflowTest {
         assertEquals(priorId,exhausted.jobId());assertEquals(2,exhausted.attemptCount());assertEquals(Outcome.ATTEMPT_LIMIT,exhausted.lastOutcome());
         assertEquals(REVIEW_REQUIRED,document(accepted).state());assertEquals(JobStatus.COMPLETED,lookupJob(priorId).status());
         assertEquals(2,sri.lookups.get());assertEquals(0,authorizedArtifactCount(accepted));
+        given().auth().oauth2(OidcTokens.token(tenant,"billing-reader","valid"))
+                .get("/api/v1/documents/"+accepted.identity().id()).then().statusCode(200)
+                .body("reviewReason",equalTo("Authorization lookup attempts exhausted."));
 
         String location="/api/v1/documents/"+accepted.identity().id(),url=location+"/reconcile";
         String writer=OidcTokens.token(tenant,"billing-writer","valid");
@@ -560,8 +564,10 @@ class IssuanceWorkflowTest {
             var first=executor.submit(()->{start.await();return given().auth().oauth2(writer).post(url);});
             var second=executor.submit(()->{start.await();return given().auth().oauth2(admin).post(url);});
             start.countDown();
-            first.get(15,TimeUnit.SECONDS).then().statusCode(202).header("Location",endsWith(location));
-            second.get(15,TimeUnit.SECONDS).then().statusCode(202).header("Location",endsWith(location));
+            var firstResponse=first.get(15,TimeUnit.SECONDS).then().statusCode(202).extract().response();
+            var secondResponse=second.get(15,TimeUnit.SECONDS).then().statusCode(202).extract().response();
+            assertEquals(location,URI.create(firstResponse.header("Location")).getPath());
+            assertEquals(location,URI.create(secondResponse.header("Location")).getPath());
         }
         assertEquals(2,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
         var queued=outstandingLookup(accepted);
@@ -651,6 +657,7 @@ class IssuanceWorkflowTest {
         DocumentRepository failAfterTransition=new DocumentRepository(){
             @Override public Uni<FiscalDocument> insert(FiscalDocument doc,String actor,String source){return documents.insert(doc,actor,source);}
             @Override public Uni<Optional<FiscalDocument>> findDocument(UUID t,UUID id){return documents.findDocument(t,id);}
+            @Override public Uni<List<DocumentSummary>> search(UUID t,DocumentSearch filters,int limit){return documents.search(t,filters,limit);}
             @Override public Uni<Optional<FiscalDocument>> lockDocument(UUID t,UUID id){return documents.lockDocument(t,id);}
             @Override public Uni<Optional<FiscalDocument>> lockDocumentInStates(UUID t,UUID id,Set<DocumentState> states){return documents.lockDocumentInStates(t,id,states);}
             @Override public Uni<TransitionResult> transition(UUID t,UUID id,long version,DocumentState state,TransitionCommand command){
@@ -1115,6 +1122,41 @@ class IssuanceWorkflowTest {
                 .body("paths.'/api/v1/dispatch-guides'.post.requestBody.content.'application/json'.example.recipients[1].identificationTypeCode",equalTo("05"));
     }
 
+    @Test void issuedLocationAndArtifactQueriesNeverContactSriAgain()throws Throwable{
+        String token=OidcTokens.token(tenant,"billing-writer","valid");
+        var payload=invoiceFixture("invoice-zero.json");
+        var response=given().auth().oauth2(token).contentType("application/json").header("Idempotency-Key","query-"+UUID.randomUUID())
+                .body(json.writeValueAsString(payload)).post("/api/v1/invoices").then().statusCode(202).extract().response();
+        String location=response.getHeader("Location"),id=response.jsonPath().getString("id");
+        var accepted=VertxContextSupport.subscribeAndAwait(()->documents.findDocument(tenant,UUID.fromString(id))).orElseThrow();
+        assertEquals("/api/v1/documents/"+id,URI.create(location).getPath(),"Acceptance Location path.");
+        runMappedDocument(accepted,invoiceMapper);assertEquals(RECEIVED,document(accepted).state());
+        String record=authorizationRecord("AUTORIZADO",accepted,artifact(accepted,SIGNED_XML));
+        sri.lookupResponse.set(queried->authorizationReply(queried,record));runLookup(accepted,DEFAULT_LOOKUP,5);
+        var authorized=document(accepted);assertEquals(AUTHORIZED,authorized.state());
+        byte[] signed=artifact(accepted,SIGNED_XML),wrapper=artifact(accepted,AUTHORIZED_XML);
+        assertFalse(Arrays.equals(signed,wrapper));
+        int receptions=sri.receptions.get(),lookups=sri.lookups.get();
+        QuarkusMock.installMockForType(sri.gateway,SriGateway.class);
+        String reader=OidcTokens.token(tenant,"billing-reader","valid"),otherReader=OidcTokens.token(other,"billing-reader","valid");
+        for(int i=0;i<3;i++){
+            var fetched=given().auth().oauth2(reader).get(location);
+            assertEquals(200,fetched.statusCode(),"The actual issuance Location must resolve.");
+            fetched.then().body("id",equalTo(id),"status",equalTo("AUTHORIZED"),"accessKey",equalTo(accepted.identity().accessKey()))
+                    .body("availableArtifacts",org.hamcrest.Matchers.hasItems("unsigned-xml","signed-xml","authorized-xml"));
+            given().auth().oauth2(reader).queryParam("accessKey",accepted.identity().accessKey()).get("/api/v1/documents")
+                    .then().statusCode(200).body("items.size()",equalTo(1)).body("items[0].id",equalTo(id));
+            assertArrayEquals(signed,given().auth().oauth2(reader).get(location+"/artifacts/signed-xml").then().statusCode(200).extract().asByteArray());
+            assertArrayEquals(wrapper,given().auth().oauth2(reader).get(location+"/artifacts/authorized-xml").then().statusCode(200).extract().asByteArray());
+        }
+        given().auth().oauth2(otherReader).get(location).then().statusCode(404);
+        given().auth().oauth2(otherReader).get(location+"/artifacts/authorized-xml").then().statusCode(404);
+        given().auth().oauth2(otherReader).queryParam("accessKey",accepted.identity().accessKey()).get("/api/v1/documents")
+                .then().statusCode(200).body("items.size()",equalTo(0));
+        assertEquals(receptions,sri.receptions.get());assertEquals(lookups,sri.lookups.get());
+        assertEquals(1,countJobs(accepted.identity().id(),ISSUANCE));assertEquals(1,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
+    }
+
     private ObjectNode invoiceFixture(String name)throws IOException{
         var body=(ObjectNode)json.readTree(Files.readString(Path.of("docs/fixtures",name)));
         body.put("issuerId",issuer.toString());body.put("emissionPointId",point.toString());return body;
@@ -1126,7 +1168,7 @@ class IssuanceWorkflowTest {
         var response=given().auth().oauth2(token).contentType("application/json").header("Idempotency-Key",key)
                 .body(json.writeValueAsString(body)).post(route).then().statusCode(202).extract().response();
         UUID id=UUID.fromString(response.jsonPath().getString("id"));
-        assertTrue(response.getHeader("Location").endsWith("/api/v1/documents/"+id));
+        assertEquals("/api/v1/documents/"+id,URI.create(response.getHeader("Location")).getPath());
         return VertxContextSupport.subscribeAndAwait(()->documents.findDocument(tenant,id)).orElseThrow();
     }
     private void assertInvoiceError(String token,JsonNode body,int status,String field)throws Exception{

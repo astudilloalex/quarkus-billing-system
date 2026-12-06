@@ -11,6 +11,8 @@ public interface DocumentRepository {
     /** Inserts the accepted document and initial event in the same transaction. */
     Uni<FiscalDocument> insert(FiscalDocument document,String actor,String source);
     Uni<Optional<FiscalDocument>> findDocument(UUID tenant,UUID document);
+    /** Scoped scalar projection, ordered by accepted time and UUID descending. */
+    Uni<List<DocumentSummary>> search(UUID tenant,DocumentSearch filters,int fetchLimit);
     /** Caller-owned transaction; apply the lock order appropriate to the operation. */
     Uni<Optional<FiscalDocument>> lockDocument(UUID tenant,UUID document);
     /** Lock only a row currently in one of these states, without loading an unlocked entity first. */

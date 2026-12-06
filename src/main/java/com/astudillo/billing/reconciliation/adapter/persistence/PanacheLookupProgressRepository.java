@@ -56,6 +56,15 @@ public class PanacheLookupProgressRepository implements LookupProgressRepository
                 .firstResult().map(row->Optional.ofNullable(row).map(LookupProgressEntity::toDomain)));
     }
 
+    @Override public Uni<Optional<LookupProgress>> latestReview(UUID tenant,UUID document){
+        var outcomes=EnumSet.of(LookupProgress.Outcome.IDENTITY_MISMATCH,LookupProgress.Outcome.INCOMPLETE_FINAL,
+                LookupProgress.Outcome.CONFLICTING_FINALS,LookupProgress.Outcome.UNRECOGNIZED,LookupProgress.Outcome.ARTIFACT_CONFLICT,
+                LookupProgress.Outcome.ATTEMPT_LIMIT,LookupProgress.Outcome.ELAPSED_LIMIT,LookupProgress.Outcome.LOCAL_FAILURE,
+                LookupProgress.Outcome.TECHNICAL_EXHAUSTED);
+        return Panache.withSession(()->find("tenantId=?1 and documentId=?2 and lastOutcome in ?3 order by updatedAt desc,jobId desc",tenant,document,outcomes)
+                .firstResult().map(row->Optional.ofNullable(row).map(LookupProgressEntity::toDomain)));
+    }
+
     @Override public Uni<Void> record(BillingJob job,LookupProgress.Outcome outcome,Instant now){
         return Panache.getSession().chain(session->{
             if(session.currentTransaction()==null)return Uni.createFrom().failure(new IllegalStateException("Caller transaction required for lookup progress."));

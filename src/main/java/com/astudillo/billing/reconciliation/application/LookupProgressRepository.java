@@ -13,6 +13,7 @@ public interface LookupProgressRepository {
     Uni<Void> claimed(BillingJob job,Instant now);
     Uni<Optional<LookupProgress>> find(UUID tenant,UUID document,UUID job);
     Uni<Optional<LookupProgress>> latest(UUID tenant,UUID document);
+    Uni<Optional<LookupProgress>> latestReview(UUID tenant,UUID document);
     /** Caller owns the lookup job and document; update only the current attempt. */
     Uni<Void> record(BillingJob job,LookupProgress.Outcome outcome,Instant now);
 }

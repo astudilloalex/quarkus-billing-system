@@ -351,6 +351,76 @@ paths:
         '404': {description: Scoped configuration not found.}
         '409': {description: Idempotency or configuration conflict.}
         '422': {$ref: '#/components/responses/ValidationFailure'}
+  /api/v1/documents:
+    get:
+      summary: Search local tenant documents
+      description: Read-only; never submits, signs, reconciles or renders. Stable keyset order createdAt descending then id descending. All billing roles can read.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: issuerId, in: query, schema: {type: string, format: uuid}}
+        - {name: establishmentId, in: query, schema: {type: string, format: uuid}}
+        - {name: emissionPointId, in: query, schema: {type: string, format: uuid}}
+        - {name: documentType, in: query, schema: {type: string, enum: [INVOICE, CREDIT_NOTE, DEBIT_NOTE, DISPATCH_GUIDE, WITHHOLDING_CERTIFICATE]}, example: INVOICE}
+        - {name: status, in: query, schema: {type: string, enum: [QUEUED, PROCESSING, RECEIVED, AUTHORIZED, REJECTED, REVIEW_REQUIRED, CANCELLED]}, example: AUTHORIZED}
+        - {name: accessKey, in: query, schema: {type: string, pattern: '^[0-9]{49}$'}}
+        - {name: issuedFrom, in: query, schema: {type: string, format: date}, example: '2025-02-07', description: Inclusive issue-date lower bound.}
+        - {name: issuedTo, in: query, schema: {type: string, format: date}, example: '2025-02-28', description: Inclusive issue-date upper bound.}
+        - {name: counterpartyIdentification, in: query, schema: {type: string, minLength: 1, maxLength: 20}, example: '0100000000', description: Exact party or any guide recipient identification.}
+        - {name: cursor, in: query, schema: {type: string}, description: Opaque nextCursor from the previous page using the same filters.}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: Scoped scalar results and next cursor; null at the last page.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DocumentPage'}
+              example: {items: [], nextCursor: null}
+        '400': {description: Malformed cursor or UUID filter.}
+        '401': {description: Authentication required.}
+        '403': {description: Billing read permission required.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+  /api/v1/documents/{id}:
+    get:
+      summary: Inspect the stored local fiscal document
+      description: Read-only status/diagnostics and immutable fiscal snapshot, including available artifacts. No SRI call.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Tenant-scoped detail. Pending authorization fields are null.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentDetail'}}
+        '404': {description: Document not found in the authenticated tenant.}
+  /api/v1/documents/{id}/artifacts/{kind}:
+    get:
+      summary: Download an exact stored fiscal artifact
+      description: Returns existing bytes only; the authorized XML is the SRI authorization wrapper. No generation or reconciliation.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: kind, in: path, required: true, schema: {type: string, enum: [unsigned-xml, signed-xml, authorized-xml, ride-pdf]}}
+      responses:
+        '200':
+          description: Exact stored attachment bytes.
+          headers:
+            Content-Disposition: {schema: {type: string}, description: Server-derived document ID and artifact kind filename.}
+          content:
+            application/xml: {schema: {type: string, format: binary}}
+            application/pdf: {schema: {type: string, format: binary}}
+        '404':
+          description: The requested artifact is not available, or the document is missing or outside the tenant.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              example:
+                type: about:blank
+                title: Not Found
+                status: 404
+                detail: The resource was not found.
+                instance: /api/v1/documents/00000000-0000-4000-8000-000000000010/artifacts/ride-pdf
+                code: NOT_FOUND
+                errors: []
 components:
   securitySchemes:
     bearerAuth:
@@ -800,6 +870,56 @@ components:
           type: array
           maxItems: 14
           items: {$ref: '#/components/schemas/NamedFiscalField'}
+    DocumentSummary:
+      type: object
+      required: [id, issuerId, establishmentId, emissionPointId, documentType, status, environment, issueDate, sequence, accessKey, createdAt, updatedAt, authorizationNumber, authorizedAt]
+      properties:
+        id: {type: string, format: uuid}
+        issuerId: {type: string, format: uuid}
+        establishmentId: {type: string, format: uuid}
+        emissionPointId: {type: string, format: uuid}
+        documentType: {type: string, enum: [INVOICE, CREDIT_NOTE, DEBIT_NOTE, DISPATCH_GUIDE, WITHHOLDING_CERTIFICATE]}
+        status: {type: string, enum: [QUEUED, PROCESSING, RECEIVED, AUTHORIZED, REJECTED, REVIEW_REQUIRED, CANCELLED]}
+        environment: {type: string, enum: [TEST, PRODUCTION]}
+        issueDate: {type: string, format: date}
+        sequence: {type: string, pattern: '^[0-9]{9}$'}
+        accessKey: {type: string, pattern: '^[0-9]{49}$'}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        authorizationNumber: {type: [string, 'null']}
+        authorizedAt: {type: [string, 'null'], format: date-time}
+    DocumentPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/DocumentSummary'}
+        nextCursor: {type: [string, 'null'], description: Opaque composite cursor or null.}
+    SriDiagnostic:
+      type: object
+      properties:
+        code: {type: [string, 'null']}
+        message: {type: [string, 'null'], description: Original SRI language.}
+        origin: {type: [string, 'null']}
+        type: {type: [string, 'null']}
+        additionalInformation: {type: [string, 'null']}
+    DocumentDetail:
+      allOf:
+        - {$ref: '#/components/schemas/DocumentSummary'}
+        - type: object
+          required: [schemaVersion, availableArtifacts, issuer, fiscalData, sriMessages, reviewReason]
+          properties:
+            schemaVersion: {type: string}
+            availableArtifacts:
+              type: array
+              items: {type: string, enum: [unsigned-xml, signed-xml, authorized-xml, ride-pdf]}
+            issuer: {type: object, description: Immutable accepted issuer display snapshot; no signing secrets.}
+            fiscalData: {type: object, description: Stored type-specific fiscal data, not recalculated.}
+            sriMessages:
+              type: array
+              items: {$ref: '#/components/schemas/SriDiagnostic'}
+            reviewReason: {type: [string, 'null'], description: English local/reconciliation review reason, separate from original SRI diagnostics.}
   responses:
     ValidationFailure:
       description: A well-formed request violates field or business constraints.
