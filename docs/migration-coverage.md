@@ -6,13 +6,13 @@ and corresponding services, not just its README. Legacy paths are shown
 relative to their controller prefix; new business operations are under
 `/api/v1`. **Implemented** means an implemented/local-tested migration
 slice, not that current fiscal regulatory validation or integration has
-been approved. #13's official archive/annex gate remains open.
+been approved. #13's original baseline archives and current guide are byte-pinned.
 
 | Upstream controller/service (pinned) | Observed behavior | English operation or replacement | Difference / scope status | Reproducible fixture |
 | --- | --- | --- | --- | --- |
 | [sri.controller.ts][sri] POST sri/emitir/factura; [sri.service.ts][service] | Spanish DTO with issuer RUC, generates/signs/sends invoice, configured sync or queue | POST invoices | Implemented; typed stored issuer/site, 202 + idempotency; optional bounded wait; no supplied key | invoice-mixed.json, invoice-zero.json; IssuanceWorkflowTest |
 | [sri.controller.ts][sri] POST sri/emitir/nota-credito | Credit adjustment DTO and issue service | POST credit-notes | Implemented; validated external invoice reference; separate sequence | credit-note-zero.json, credit-note-taxable.json |
-| [sri.controller.ts][sri] POST sri/emitir/nota-debito | Debit reasons and tax totals | POST debit-notes | Implemented; ordered reasons; current original XSD payment-block question explicitly pending | debit-note-zero.json, debit-note-taxable.json |
+| [sri.controller.ts][sri] POST sri/emitir/nota-debito | Debit reasons and tax totals | POST debit-notes | Implemented; ordered reasons; original 1.0.0 XSD permits absent payments; current 2.34 guide discrepancy documented | debit-note-zero.json, debit-note-taxable.json |
 | [sri.controller.ts][sri] POST sri/emitir/retencion | Withheld party and support/tax data, issuance service | POST withholding-certificates | Implemented; typed nested ATS source groups, bounded supported fiscal profiles | withholding-domestic.json, withholding-foreign-id.json |
 | [sri.controller.ts][sri] POST sri/emitir/guia-remision | Carrier, destinations and details | POST dispatch-guides | Implemented; distinct recipient goods, no invented money | dispatch-guide.json, dispatch-guide-no-reference.json |
 | [sri.controller.ts][sri] POST sri/preview/factura | Unsigned preview returned in JSON wrapper | POST invoices/preview | Changed; XML media type; TEST/numeric code 00000000; no number, credential, storage or SOAP | invoicePreviewIsDeterministicReadOnlyAndRequiresNoCredential |
@@ -51,12 +51,10 @@ The English controller contract is tested through actual OIDC and PostgreSQL.
 The original upstream [issuance tests][issue-tests] and [query tests][query-tests]
 stub services; matching those routes alone does not establish XML correctness.
 Local typed wire mapping, actual cryptographic signing, SOAP response
-classification and PDF text extraction are independent checks. Where the
-original official fiscal XSDs are unavailable, the test explicitly uses an
-unvalidated fixture boundary and the production adapter rejects preparation.
-The [integration guide](integration-guide.md) distinguishes the verified
-fail-closed packaged walkthrough and the full command that requires those
-original assets. No live SRI credentials or transmissions are part of local
+classification and PDF text extraction are independent checks. Complete unsigned and signed typed documents use the unchanged original
+fiscal XSDs, actual mapper and signer, and local SOAP fixtures. The
+[integration guide](integration-guide.md) distinguishes the historical
+fail-closed package check from the full original-schema walkthrough. No live SRI credentials or transmissions are part of local
 verification.
 
 [sri]: https://github.com/AngeloBarzolaVillamar/open-api-facturacion-sri/blob/b41a7c79ba3fb2f0977efd3065bc126e1d9651ac/src/modules/sri/sri.controller.ts
