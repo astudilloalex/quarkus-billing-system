@@ -81,7 +81,8 @@ sink. Configure credentials via deployment secrets, not the database or source.
 One submission per attempt, with keep-alive/pipelining disabled. Mailer and
 SMTP protocol logging are suppressed, including mock-recipient logs. See the
 [Quarkus 3.40 Mailer guide](https://quarkus.io/version/3.40/guides/mailer-reference/).
-The packaged local OCI recipe never enables email by default. To test mail in a
+The packaged local OCI recipe explicitly disables new email requests in its
+newly generated settings. Its test profile always uses the mock mailbox. To test mail in a
 disposable development runtime, use BILLING_EMAIL_ENABLED=true,
 BILLING_MAIL_MOCK=true and synthetic .invalid addresses; never real recipient
 addresses. All automated acceptance uses the Quarkus mock mailbox, not an
