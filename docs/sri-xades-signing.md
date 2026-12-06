@@ -13,8 +13,9 @@ also uses RSA-SHA1, SHA-1, an enveloped fiscal reference, and canonicalization.
 The official 2.34 PDF text was inspected on 2026-12-05: section 6.2,
 Table 7, sections 6.4–6.8 and Annex 14 (pages 111–112) confirm the
 implemented profile, including the three signed references and RSA-SHA1.
-Original transferable PDF bytes/hash and the selected fiscal XSD validation
-from #13 remain acceptance gates; no live authorization is claimed.
+The original 142-page PDF SHA-256 is
+`7333aebfbdf2cb3ba83f9fc67a7a7f0346ca59506480a260cc42f96dbdfc13c9`;
+#13 pins the unchanged selected fiscal XSDs. No live authorization is claimed.
 
 | Part | Selected identifier or value |
 | --- | --- |
@@ -86,7 +87,9 @@ their own issuer credentials. Real PostgreSQL tests exercise exact version
 and tenant scope, rotation, deactivation and missing credentials. No actual
 issuer or government service is involved.
 
-**Remaining acceptance:** validate the signed fixture against the original
-selected SRI fiscal XSD after #13's original archive pins. The current
-sheet 2.34 profile is confirmed from its official text/example. The fiscal-shaped synthetic test fixture is not an
-official schema or government authorization.
+The actual scoped signer validates both complete synthetic invoices against
+the original factura 1.1.0 schema before signing and validates the
+serialized signatures afterward. It also signs and independently verifies
+one complete fixture for each of the five original baseline XSDs, with
+FULL_SCHEMA before and after signing. The synthetic fixture and signature
+are offline evidence, not a government authorization.

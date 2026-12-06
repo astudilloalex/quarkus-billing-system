@@ -55,11 +55,15 @@ final class IndependentSignatureCheck {
     }
 
     static void assertProfile(byte[] signed,X509Certificate expected,Instant instant,String expectedKey)throws Exception {
+        assertFiscalProfile(signed,expected,instant,expectedKey,"factura","1.1.0");
+        assertEquals("Café & libros <edición>",parse(signed).getDocumentElement().getElementsByTagName("razonSocialComprador").item(0).getTextContent());
+    }
+
+    static void assertFiscalProfile(byte[] signed,X509Certificate expected,Instant instant,String expectedKey,String rootName,String version)throws Exception {
         var doc=parse(signed);var root=doc.getDocumentElement();
-        assertEquals("factura",root.getLocalName());assertEquals("comprobante",root.getAttribute("id"));
-        assertEquals("1.1.0",root.getAttribute("version"));
+        assertEquals(rootName,root.getLocalName());assertEquals("comprobante",root.getAttribute("id"));
+        assertEquals(version,root.getAttribute("version"));
         assertEquals(expectedKey,root.getElementsByTagName("claveAcceso").item(0).getTextContent());
-        assertEquals("Café & libros <edición>",root.getElementsByTagName("razonSocialComprador").item(0).getTextContent());
         var signature=element(root,DS,"Signature");
         assertSame(root,signature.getParentNode());
         var info=element(signature,DS,"KeyInfo");
