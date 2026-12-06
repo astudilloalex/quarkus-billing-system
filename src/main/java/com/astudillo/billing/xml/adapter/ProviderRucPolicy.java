@@ -13,7 +13,6 @@ import java.util.*;
 final class ProviderRucPolicy {
     // Alias used by the pinned upstream implementation. Never emit it merely
     // because upstream used it: the verified Annex 26 field is authoritative.
-    private static final String LEGACY_NAME="RUCProveedorSistema";
     private final Optional<String> verifiedName;
     private final Optional<String> configuredRuc;
     private final boolean required;
@@ -45,6 +44,9 @@ final class ProviderRucPolicy {
     }
 
     private boolean isReserved(String name) {
-        return LEGACY_NAME.equals(name) || verifiedName.filter(name::equals).isPresent();
+        if(name==null)return false;
+        String normalized=name.strip().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]","");
+        return Set.of("rucproveedor","rucproveedorsistema","rucproveedordelsistema").contains(normalized)
+                || verifiedName.filter(name::equals).isPresent();
     }
 }
