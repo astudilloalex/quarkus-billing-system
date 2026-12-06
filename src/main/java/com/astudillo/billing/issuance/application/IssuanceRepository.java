@@ -22,4 +22,6 @@ public interface IssuanceRepository {
     Uni<Boolean> markReception(UUID tenant,UUID document,UUID token,Instant now);
     Uni<Boolean> recordOutcome(UUID tenant,UUID document,UUID expectedReceptionToken,Phase phase,ReviewReason reason,
                                List<SriMessage> messages,Instant now);
+    /** Reset only local preparation state, never a reception marker or the pinned certificate. */
+    Uni<Boolean> prepareRetry(UUID tenant,UUID document,Instant now);
 }

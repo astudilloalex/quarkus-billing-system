@@ -96,9 +96,20 @@ public class PanacheJobRepository implements JobRepository,PanacheRepositoryBase
             .map(row -> Optional.ofNullable(row).map(JobEntity::toDomain)));
     }
 
+    @Override public Uni<Set<JobStatus>> issuanceStatuses(UUID tenant,UUID document){
+        return Panache.withSession(()->Panache.getSession().chain(session->session.createQuery("""
+                select distinct status from JobEntity
+                where tenantId=:tenant and documentId=:document and kind=:kind
+                """,JobStatus.class).setParameter("tenant",tenant).setParameter("document",document)
+                .setParameter("kind",JobKind.ISSUANCE)
+                .getResultList().map(Set::copyOf)));
+    }
+
     @Override public Uni<Optional<BillingJob>> lockIssuanceJob(UUID tenant,UUID document){
         return Panache.getSession().chain(session->{
             if(session.currentTransaction()==null)return Uni.createFrom().failure(new IllegalStateException("Caller transaction required for cancellation."));
+            // Exactly one historical issuance is required for local
+            // cancellation. A manually requeued document already had a claim.
             return find("tenantId=?1 and documentId=?2 and kind=?3 and businessKey=?4 order by id",
                     tenant,document,JobKind.ISSUANCE,document.toString()).withLock(LockModeType.PESSIMISTIC_WRITE).list()
                     .map(rows->rows.size()==1?Optional.of(rows.getFirst().toDomain()):Optional.empty());

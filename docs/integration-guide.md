@@ -120,6 +120,20 @@ curl -i "$BASE/documents/$DOC_ID/cancel" -H "Authorization: Bearer $TOKEN" \
 
 This is 200 with the original cancellation on replay, or 409 once the
 worker won/receipt may have started. It does not revoke a tax document.
+For an exhausted or locally failed issuance that never crossed the durable
+reception boundary, correct the local cause and explicitly retry:
+
+```sh
+curl -i -X POST "$BASE/documents/$DOC_ID/retry-issuance" -H "Authorization: Bearer $TOKEN"
+```
+
+202 means a fresh local job was queued or the already outstanding retry was
+coalesced, using the same document, fiscal key, number and retained XML.
+It returns 409 `ISSUANCE_RETRY_NOT_ELIGIBLE` if the document cannot safely
+retry, including any possible previous reception. A retry queued after an
+earlier claim is still not locally cancellable. See
+[issuance recovery](issuance-recovery.md#terminal-issuance-failure-and-explicit-local-retry).
+
 For an eligible received or uncertain document, enqueue/coalesce
 authorization-only reconciliation:
 

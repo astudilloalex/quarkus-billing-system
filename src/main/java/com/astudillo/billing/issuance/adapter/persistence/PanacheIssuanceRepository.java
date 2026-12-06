@@ -92,6 +92,15 @@ public class PanacheIssuanceRepository implements IssuanceRepository,PanacheRepo
         });
     }
 
+    @Override public Uni<Boolean> prepareRetry(UUID tenant,UUID document,Instant now){
+        return locked(tenant,document).map(row->{
+            if(row==null||row.receptionStartedAt!=null||row.receptionToken!=null||
+                    (row.phase!=Phase.NOT_STARTED&&row.phase!=Phase.LOCAL_FAILURE))return false;
+            row.phase=Phase.NOT_STARTED;row.reviewReason=null;row.updatedAt=now;
+            return true;
+        });
+    }
+
     private Uni<IssuanceMetadataEntity> locked(UUID tenant,UUID document){
         return Panache.getSession().chain(session->{
             if(session.currentTransaction()==null)return Uni.createFrom().failure(noTransaction());

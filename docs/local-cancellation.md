@@ -21,6 +21,9 @@ A failed transition rolls the job update back. No number, key, idempotency
 record, fiscal evidence, or existing artifact is removed or reused.
 The original event's timestamp, reason and actor appear in the expanded
 read-only detail, separate from SRI diagnostics.
+An explicitly [retried issuance](issuance-recovery.md#terminal-issuance-failure-and-explicit-local-retry)
+may be QUEUED again, but is not the never-claimed original job and remains
+ineligible for local cancellation.
 
 This is **only a local action before transmission**. It is not recipient
 approval, fiscal annulment, cancellation of an authorized SRI document

@@ -9,7 +9,7 @@ public record TransitionCommand(Signal signal,String evidenceAccessKey,Authoriza
                              List<SriMessage> messages,String actor,String source,Instant at){
         this(signal,evidenceAccessKey,authorization,messages,actor,source,at,null);
     }
-    public enum Signal { CLAIM, CANCEL_LOCAL, RECEIPT_CONFIRMED, DEFINITIVE_REFUSAL,
+    public enum Signal { CLAIM, CANCEL_LOCAL, RETRY_ISSUANCE, RECEIPT_CONFIRMED, DEFINITIVE_REFUSAL,
                          AUTHORIZATION_CONFIRMED, EXHAUSTED_OR_AMBIGUOUS, NO_NEW_EVIDENCE }
     public TransitionCommand {
         Objects.requireNonNull(signal); Objects.requireNonNull(at);

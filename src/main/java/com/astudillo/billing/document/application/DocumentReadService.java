@@ -94,6 +94,8 @@ public class DocumentReadService {
             case INVALID_XML -> "Local fiscal XML did not pass preparation or validation.";
             case SIGNER_UNAVAILABLE -> "The selected signing credential is unavailable.";
             case LOCAL_PREPARATION_FAILED -> "Local fiscal preparation could not complete.";
+            case ISSUANCE_TECHNICAL_EXHAUSTED -> "Technical issuance retry budget exhausted before reception.";
+            case ISSUANCE_TECHNICAL_FAILED -> "Technical issuance failed before reception.";
             case RECOVERY_AFTER_MARKER -> "A previous worker may have started reception.";
             case RECEPTION_UNCERTAIN -> "The reception outcome is uncertain.";
             case RECEPTION_KEY_RECONCILIATION -> "The existing access key requires authorization reconciliation.";
