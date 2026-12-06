@@ -100,7 +100,7 @@ failures move the document to REVIEW_REQUIRED with a bounded review reason
 and without transmission. Technical transaction failures can still use the
 durable job retry budget; a persisted marker always survives that retry.
 
-## Current verification and remaining dependency gate
+## Local verification
 
 ```sh
 ./gradlew test --tests '*CommandFingerprintTest' --tests '*ReceptionDecisionTest' --tests '*IssuanceWorkflowTest' --console=plain
@@ -120,11 +120,15 @@ transmitted receipt even after recovery and further worker ticks; the
 existing signed bytes and access key are unchanged and one lookup is queued.
 
 The production `XmlSigningPreparation` bridge now connects #13's FiscalXml
-and #14's FiscalSigner on this stacked draft. It validates any recovered
+and #14's FiscalSigner. It validates any recovered
 unsigned artifact before signing, pins tenant/issuer/certificate-version
 scope, and requires FULL_SCHEMA for signed bytes before send permission.
 Missing official resources, invalid XML, provider configuration and
 credential failures become explicit local review reasons. No fake
-preparation is installed outside tests. The original fiscal ZIPs/current
-technical standard and official signed-fiscal-schema walkthrough remain
-explicit merge gates.
+preparation is installed outside tests. The original fiscal XSDs are now
+byte-pinned and baseline signed fixtures pass full validation (#13/#14).
+The workflow rejects an incompatible configured issuer RUC before sequence
+allocation and job enqueue (the selected original XSDs require 13 digits
+ending in 001, not a generic taxpayer checksum). Type-specific production
+wire mappings and their full local HTTP/SRI walkthrough are supplied by
+the issuing stories.

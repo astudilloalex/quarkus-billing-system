@@ -17,8 +17,9 @@ public class DebitNoteWireMapper implements FiscalWireMapper {
         info.add(decimal("totalSinImpuestos",data.decimal("subtotal"),2));
         info.add(taxes(data.rows("taxTotals")));
         info.add(decimal("valorTotal",data.decimal("total"),2));
-        // This API does not invent a payment method. The original XSD is
-        // required to resolve the older sheet's payments/source discrepancy.
+        // The original 1.0.0 XSD permits absent payments (minOccurs=0).
+        // The current 2.34 guide marks payment metadata mandatory; the
+        // current issue contract provides no method. Never invent one.
         var reasons=data.rows("reasons").stream().map(row->group("motivo",text("razon",row.text("description")),
                 decimal("valor",row.decimal("amount"),2))).toList();
         return new WireBody(List.of(group("infoNotaDebito",info),group("motivos",reasons)),data.additional());
