@@ -37,6 +37,10 @@ import com.astudillo.billing.numbering.domain.FiscalSeries;
 import com.astudillo.billing.reconciliation.application.*;
 import com.astudillo.billing.reconciliation.domain.*;
 import com.astudillo.billing.ride.application.*;
+import com.astudillo.billing.operations.application.OperationsTelemetry;
+import com.astudillo.billing.operations.adapter.QueueSampler;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.eclipse.microprofile.config.ConfigProvider;
 import com.google.zxing.*;
 import com.google.zxing.common.HybridBinarizer;
 import org.apache.pdfbox.Loader;
@@ -113,6 +117,10 @@ class IssuanceWorkflowTest {
     @Inject FiscalSigner fiscalSigner;
     @Inject IssuancePreparation realPreparation;
     @Inject RideRenderer rideRenderer;
+    @Inject OperationsTelemetry telemetry;
+    @Inject CorrelationProvider correlations;
+    @Inject MeterRegistry metrics;
+    @Inject QueueSampler queueSampler;
 
     UUID tenant,other,issuer,point,certificate;
     String taxId;
@@ -1452,6 +1460,74 @@ class IssuanceWorkflowTest {
         assertEquals(1,sri.receptions.get());assertEquals(1,sri.lookups.get());
     }
 
+    @Test void timeoutMetricsAndWorkerLogsKeepInboundCorrelationWithoutFiscalPayload()throws Throwable{
+        String token=OidcTokens.token(tenant,"billing-writer","valid");
+        String admin=OidcTokens.token(tenant,"billing-admin","valid");
+        var input=invoiceFixture("invoice-zero.json");
+        ((ObjectNode)input.get("buyer")).put("legalName","OPS-REDACTION-SENTINEL");
+        String key="ops-"+UUID.randomUUID();UUID correlation=UUID.randomUUID();
+        var response=given().auth().oauth2(token).contentType("application/json").header("X-Correlation-Id",correlation.toString())
+                .header("Idempotency-Key",key).body(json.writeValueAsString(input)).post("/api/v1/invoices").then().statusCode(202)
+                .header("X-Correlation-Id",equalTo(correlation.toString())).extract().response();
+        UUID id=UUID.fromString(response.jsonPath().getString("id"));
+        var accepted=VertxContextSupport.subscribeAndAwait(()->documents.findDocument(tenant,id)).orElseThrow();
+        var job=issuanceJob(accepted);assertEquals(correlation,job.correlationId());
+        given().auth().oauth2(token).contentType("application/json").header("Idempotency-Key",key)
+                .body(json.writeValueAsString(input)).post("/api/v1/invoices").then().statusCode(202).body("id",equalTo(id.toString()));
+        given().auth().oauth2(admin).queryParam("resourceId",id).queryParam("action","DOCUMENT_TRANSITION")
+                .get("/api/v1/audit-events").then().statusCode(200).body("items.size()",equalTo(1)).body("items[0].newStatus",equalTo("QUEUED"))
+                .body("items[0].correlationId",equalTo(correlation.toString()));
+        if(clock.instant().isBefore(accepted.acceptedAt()))clock.advance(Duration.between(clock.instant(),accepted.acceptedAt()).plusSeconds(1));
+        var counter=metrics.counter("billing.sri.outcomes","operation","reception","outcome","read_timeout");
+        var timer=metrics.timer("billing.sri.duration","operation","reception","outcome","read_timeout");
+        var completed=metrics.counter("billing.job.attempts","job_kind","issuance","outcome","completed");
+        double before=counter.count(),beforeJobs=completed.count();long beforeTimer=timer.count();
+        var messages=new CopyOnWriteArrayList<String>();
+        var logger=java.util.logging.Logger.getLogger("billing.operations");
+        var capture=new java.util.logging.Handler(){
+            @Override public void publish(java.util.logging.LogRecord record){
+                String message=record instanceof org.jboss.logmanager.ExtLogRecord extended?extended.getFormattedMessage():record.getMessage();
+                messages.add(message);
+            }
+            @Override public void flush(){}
+            @Override public void close(){}
+        };
+        logger.addHandler(capture);
+        var receive=URI.create("http://127.0.0.1:"+sri.server.getAddress().getPort()+"/receive");
+        var lookup=URI.create("http://127.0.0.1:"+sri.server.getAddress().getPort()+"/lookup");
+        sri.mode.set(LoopbackSri.Mode.READ_TIMEOUT);
+        try(var gateway=new SriSoapGateway(receive,receive,lookup,lookup,Duration.ofSeconds(1),Duration.ofMillis(200),
+                Duration.ofSeconds(1),Duration.ofMillis(200),1024*1024,telemetry)){
+            var measured=new JobRunner(jobs,clock,1,LEASE,5,Duration.ofSeconds(5),Duration.ofMinutes(5),telemetry,correlations);
+            runMappedDocument(accepted,invoiceMapper,gateway,measured);
+        }finally{logger.removeHandler(capture);}
+        assertEquals(1,sri.receptions.get());
+        assertTrue(new String(sri.lastReceipt(),StandardCharsets.UTF_8).contains("OPS-REDACTION-SENTINEL"));
+        assertEquals(before+1,counter.count());assertEquals(beforeTimer+1,timer.count());assertEquals(beforeJobs+1,completed.count());
+        assertEquals(PROCESSING,document(accepted).state());assertEquals(1,countJobs(id,AUTHORIZATION_LOOKUP));
+        String logs=String.join("\n",messages);
+        for(String name:List.of("JOB_ATTEMPT","SRI_OUTCOME","JOB_OUTCOME")){
+            assertTrue(messages.stream().anyMatch(message->message.contains(name)&&message.contains(correlation.toString())&&message.contains(job.id().toString())),
+                    ()->"Missing correlated "+name+": "+logs);
+        }
+        for(String value:List.of("OPS-REDACTION-SENTINEL",accepted.identity().accessKey(),receive.toString(),token))
+            assertFalse(logs.contains(value));
+        given().auth().oauth2(admin).queryParam("resourceId",id).queryParam("action","DOCUMENT_TRANSITION")
+                .get("/api/v1/audit-events").then().statusCode(200).body("items.size()",equalTo(2))
+                .body("items[0].previousStatus",equalTo("QUEUED")).body("items[0].newStatus",equalTo("PROCESSING"))
+                .body("items[0].correlationId",equalTo(correlation.toString()));
+        VertxContextSupport.subscribeAndAwait(queueSampler::refresh);
+        int management=ConfigProvider.getConfig().getValue("quarkus.management.test-port",Integer.class);
+        given().baseUri("http://127.0.0.1").port(management).get("/q/health/ready").then().statusCode(200).body("status",equalTo("UP"));
+        String export=given().baseUri("http://127.0.0.1").port(management).get("/q/metrics").then().statusCode(200).extract().asString();
+        for(String series:List.of("billing_sri_outcomes_total","billing_sri_duration_seconds_count","billing_job_attempts_total","billing_jobs_waiting","billing_queue_sample_available"))
+            assertTrue(export.contains(series),()->"Missing metric "+series);
+        assertTrue(metrics.get("billing.jobs.waiting").tag("job_kind","authorization_lookup").gauge().value()>=1);
+        assertFalse(export.contains("OPS-REDACTION-SENTINEL"));assertFalse(export.contains(job.id().toString()));
+        assertFalse(export.contains(accepted.identity().accessKey()));assertFalse(export.contains(receive.toString()));
+        given().get("/q/health/ready").then().statusCode(404);
+    }
+
     @Test void rideRetainsOfficialAnnex26ProviderValueFromAuthorizedRecord()throws Throwable{
         String provider="0190000000001",token=OidcTokens.token(tenant,"billing-writer","valid");
         var accepted=postInvoice(token,"provider-ride-"+UUID.randomUUID(),invoiceFixture("invoice-zero.json"));
@@ -1554,18 +1630,22 @@ class IssuanceWorkflowTest {
     }
     private void runMappedInvoice(FiscalDocument accepted)throws Throwable{runMappedDocument(accepted,invoiceMapper);}
     private void runMappedDocument(FiscalDocument accepted,FiscalWireMapper mapper)throws Throwable{
-        runMappedDocument(accepted,mapper,null);
+        runMappedDocument(accepted,mapper,sri.gateway,runner,null);
     }
     private void runMappedDocument(FiscalDocument accepted,FiscalWireMapper mapper,String providerTaxId)throws Throwable{
+        runMappedDocument(accepted,mapper,sri.gateway,runner,providerTaxId);
+    }
+    private void runMappedDocument(FiscalDocument accepted,FiscalWireMapper mapper,SriGateway gateway,JobRunner jobRunner)throws Throwable{
+        runMappedDocument(accepted,mapper,gateway,jobRunner,null);
+    }
+    private void runMappedDocument(FiscalDocument accepted,FiscalWireMapper mapper,SriGateway gateway,JobRunner jobRunner,String providerTaxId)throws Throwable{
         assertEquals(accepted.identity().series().documentType(),mapper.type());
         if(clock.instant().isBefore(accepted.acceptedAt()))
             clock.advance(Duration.between(clock.instant(),accepted.acceptedAt()).plusSeconds(1));
-        // Exercise the actual bridge with a distinct trusted provider config;
-        // both paths use the unchanged official schema and scoped signer.
         var selected=providerTaxId==null?realPreparation:new XmlSigningPreparation(
                 new FiscalXmlAdapter(wireMappers,true,Optional.of(providerTaxId)),fiscalSigner);
-        var mappedWorker=new IssuanceWorker(coordinator,selected,sri.gateway);
-        VertxContextSupport.subscribeAndAwait(()->runner.runBatch(List.of(mappedWorker)));
+        var mappedWorker=new IssuanceWorker(coordinator,selected,gateway);
+        VertxContextSupport.subscribeAndAwait(()->jobRunner.runBatch(List.of(mappedWorker)));
     }
     private static org.w3c.dom.Document xmlDocument(byte[] bytes)throws Exception{
         var factory=DocumentBuilderFactory.newInstance();factory.setNamespaceAware(true);
@@ -1670,7 +1750,7 @@ class IssuanceWorkflowTest {
     }
 
     static final class LoopbackSri implements AutoCloseable {
-        enum Mode { RECEIVED,RETURNED,KEY_REGISTERED,CLOSE_AFTER_REQUEST }
+        enum Mode { RECEIVED,RETURNED,KEY_REGISTERED,CLOSE_AFTER_REQUEST,READ_TIMEOUT }
         final AtomicReference<Mode> mode=new AtomicReference<>(Mode.RECEIVED);
         final AtomicInteger receptions=new AtomicInteger(),lookups=new AtomicInteger();
         final AtomicReference<Function<String,String>> lookupResponse=new AtomicReference<>(key->null);
@@ -1689,6 +1769,7 @@ class IssuanceWorkflowTest {
                     byte[] xml=Base64.getDecoder().decode(xmlValue(request,"xml"));
                     received.add(xml);receptions.incrementAndGet();
                     if(mode.get()==Mode.CLOSE_AFTER_REQUEST)return;
+                    if(mode.get()==Mode.READ_TIMEOUT){Thread.sleep(1000);return;}
                     String key=xmlValue(xml,"claveAcceso");
                     String contents=switch(mode.get()){
                         case RECEIVED->"<estado>RECIBIDA</estado><comprobantes/>";

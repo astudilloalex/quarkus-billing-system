@@ -11,7 +11,8 @@ import static org.hamcrest.Matchers.containsString;
 class BootstrapTest {
     @Test
     void exposesLiveness() {
-        given().when().get("/q/health/live")
+        given().baseUri("http://127.0.0.1").port(org.eclipse.microprofile.config.ConfigProvider.getConfig()
+                .getValue("quarkus.management.test-port",Integer.class)).when().get("/q/health/live")
                 .then().statusCode(200).body("status", equalTo("UP"));
     }
 

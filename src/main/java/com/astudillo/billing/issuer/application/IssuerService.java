@@ -1,6 +1,9 @@
 package com.astudillo.billing.issuer.application;
 
 import com.astudillo.billing.issuer.domain.Issuer;
+import com.astudillo.billing.audit.application.AuditService;
+import com.astudillo.billing.audit.domain.AuditEvent.*;
+import com.astudillo.billing.shared.application.TransactionRunner;
 import com.astudillo.billing.shared.application.Change;
 import com.astudillo.billing.shared.application.KeysetPage;
 import com.astudillo.billing.shared.application.UseCaseFailure;
@@ -27,15 +30,21 @@ public class IssuerService {
 
     private final IssuerRepository repository;
 
-    public IssuerService(IssuerRepository repository) { this.repository = repository; }
+    private final TransactionRunner tx;
+    private final AuditService audit;
+    public IssuerService(IssuerRepository repository,TransactionRunner tx,AuditService audit) {
+        this.repository=repository;this.tx=tx;this.audit=audit;
+    }
 
     public Uni<Issuer> create(CallerContext caller, Create input) {
         require(caller, CallerContext.Permission.CONFIGURE);
         try {
             Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
-            return repository.insert(new Issuer(UUID.randomUUID(), caller.tenantId(), input.taxId(), input.legalName(),
+            var issuer=new Issuer(UUID.randomUUID(), caller.tenantId(), input.taxId(), input.legalName(),
                     input.tradeName(), input.headOfficeAddress(), input.accountingRequired(), input.specialTaxpayerNumber(),
-                    input.withholdingAgentCode(), input.rimpeTaxpayer(), input.environment(), RecordStatus.ACTIVE, now, now));
+                    input.withholdingAgentCode(), input.rimpeTaxpayer(), input.environment(), RecordStatus.ACTIVE, now, now);
+            return tx.inTransaction(()->repository.insert(issuer)
+                    .chain(created->audit.recorded(caller,Action.ISSUER_CREATED,ResourceType.ISSUER,created.id()).replaceWith(created)));
         } catch (FieldViolation failure) {
             return Uni.createFrom().failure(UseCaseFailure.invalid(failure.field(), failure.getMessage()));
         }
@@ -55,19 +64,30 @@ public class IssuerService {
 
     public Uni<Issuer> patch(CallerContext caller, UUID id, Patch patch) {
         require(caller, CallerContext.Permission.CONFIGURE);
-        return repository.update(caller.tenantId(), id, old -> {
+        return tx.inTransaction(()->{
+            var changed=new java.util.concurrent.atomic.AtomicBoolean();
+            return repository.update(caller.tenantId(), id, old -> {
             try {
-                return new Issuer(old.id(), old.tenantId(), old.taxId(), patch.legalName().orElse(old.legalName()),
+                var candidate=new Issuer(old.id(), old.tenantId(), old.taxId(), patch.legalName().orElse(old.legalName()),
                         patch.tradeName().orElse(old.tradeName()), patch.headOfficeAddress().orElse(old.headOfficeAddress()),
                         patch.accountingRequired().orElse(old.accountingRequired()),
                         patch.specialTaxpayerNumber().orElse(old.specialTaxpayerNumber()),
                         patch.withholdingAgentCode().orElse(old.withholdingAgentCode()),
                         patch.rimpeTaxpayer().orElse(old.rimpeTaxpayer()), patch.environment().orElse(old.environment()),
-                        patch.status().orElse(old.status()), old.createdAt(), Instant.now().truncatedTo(ChronoUnit.MICROS));
+                        patch.status().orElse(old.status()), old.createdAt(), old.updatedAt());
+                if(candidate.equals(old))return old;
+                changed.set(true);
+                return new Issuer(candidate.id(),candidate.tenantId(),candidate.taxId(),candidate.legalName(),candidate.tradeName(),
+                        candidate.headOfficeAddress(),candidate.accountingRequired(),candidate.specialTaxpayerNumber(),
+                        candidate.withholdingAgentCode(),candidate.rimpeTaxpayer(),candidate.environment(),candidate.status(),
+                        candidate.createdAt(),Instant.now().truncatedTo(ChronoUnit.MICROS));
             } catch (FieldViolation failure) {
                 throw UseCaseFailure.invalid(failure.field(), failure.getMessage());
             }
-        }).map(issuer -> issuer.orElseThrow(IssuerService::notFound));
+            }).map(issuer -> issuer.orElseThrow(IssuerService::notFound))
+                    .chain(result->changed.get()?audit.recorded(caller,Action.ISSUER_UPDATED,ResourceType.ISSUER,id).replaceWith(result):
+                            Uni.createFrom().item(result));
+        });
     }
 
     private static UseCaseFailure notFound() {
