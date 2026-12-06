@@ -25,22 +25,26 @@ and `valor` in the original order. Buyer contacts and optional named fields
 go in the shared `infoAdicional`. There is no fabricated payment method,
 charge collection, or mutation of the supporting invoice.
 
-Sources: [SRI earlier offline sheet 2.32, Annex 1 debit note](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/29562323-2e76-42f5-abb6-cb7ac542c3c6/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.32.pdf#page=58),
+Sources: [SRI current offline sheet 2.34, Annex 1 debit note](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/f8d9bb36-5632-4f96-b463-b9265b55338c/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.34.pdf#page=59),
 [pinned reference mapper](https://github.com/AngeloBarzolaVillamar/open-api-facturacion-sri/blob/b41a7c79ba3fb2f0977efd3065bc126e1d9651ac/src/modules/sri/services/xml-builder.service.ts#L373-L456),
 [official fiscal archive index](https://www.sri.gob.ec/facturacion-electronica).
-The earlier sheet illustrates a payments block but the pinned reference and
-this story's contract do not supply debit-note payment data. The original
-1.0.0 schema/current guide must resolve this discrepancy before integration;
-do not invent a payment allocation or claim schema acceptance from this
-provisional mapper.
+The original byte-pinned NotaDebito_V1.0.0.xsd declares
+infoNotaDebito/pagos with minOccurs=0; the enclosing motivos sequence is
+unbounded, so multiple ordered motives are valid. The current 2.34 guide
+printed page 59 designates pagos and the payment method/total as mandatory.
+This is a real difference between the guide and the XSD. The original
+issue contract does not supply payment data; the XSD-valid fixture therefore
+does not invent a payment method. The current-guide payment requirement
+needs an explicit API contract decision before regulatory release; XSD
+validation alone does not prove live authorization.
 
 ```sh
 ./gradlew test --tests '*IssuanceWorkflowTest' --console=plain
 ./gradlew clean build --console=plain
 ```
 
-Real PostgreSQL, local signed OIDC identity, actual mapper/scoped PKCS12
-signer and loopback SOAP fixtures verify independent issuance, replay,
-ordered exact reasons, one application of tax, and prequeue validation.
-The test-only mapper/validation boundary is not an official XSD.
-Original fiscal bytes and current-contract validation remain merge gates.
+Real PostgreSQL, local signed OIDC identity, actual mapper and scoped PKCS12
+signer, unchanged original 1.0.0 XSD and loopback SOAP fixtures verify
+independent issuance, replay, ordered exact reasons, single tax application,
+full unsigned/signed validation and prequeue validation. No real SRI or
+payment collection is performed.

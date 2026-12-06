@@ -18,7 +18,7 @@ and nonempty ordered goods. Quantities are positive exact decimals with at
 most six decimal places. Product/auxiliary/description and named item
 attribute bounds are shared with invoice details, without monetary fields.
 
-Source: [SRI earlier offline specification 2.32, Annex 3 guide 1.1.0](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/29562323-2e76-42f5-abb6-cb7ac542c3c6/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.32.pdf#page=70),
+Source: [SRI current offline specification 2.34, Annex 3 guide 1.1.0](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/f8d9bb36-5632-4f96-b463-b9265b55338c/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.34.pdf#page=70),
 [pinned reference mapper](https://github.com/AngeloBarzolaVillamar/open-api-facturacion-sri/blob/b41a7c79ba3fb2f0977efd3065bc126e1d9651ac/src/modules/sri/services/xml-builder.service.ts#L603-L731),
 [official fiscal archives](https://www.sri.gob.ec/facturacion-electronica).
 
@@ -52,6 +52,8 @@ different ordered goods and quantities, dates/access key, source placement,
 no-source case, no monetary fields, replay, scoped real signer and loopback
 reception/authorization. Mismatched dates, wrong declared ID, missing/zero
 items, unsupported price field or invalid authorization key fail before
-numbering/document/job. The test-only mapper/validation boundary is not a
-fiscal XSD. Original guide ZIP/current guide and full XSD-valid production
-walkthrough remain explicit merge gates.
+numbering/document/job. The selected original guide 1.1.0 XSD and current
+technical guide are byte-pinned. The enclosing destinatarios sequence is
+unbounded in the original schema; both recipients and the no-reference
+case pass full unsigned and signed validation using the real preparation
+bridge. No fiscal fields or constraints are manufactured.
