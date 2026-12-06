@@ -70,7 +70,7 @@ class AuthorizationDecisionTest {
     }
 
     private static LookupProgress cycle(Instant at,int count){
-        return new LookupProgress(UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),at,"worker",at,count,PENDING,at);
+        return new LookupProgress(UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),at,"worker",at,count,PENDING,at,false,null,0);
     }
     private static AuthorizationDecision.Result classify(String queried,List<AuthorizationRecord> records){
         return AuthorizationDecision.classify(KEY,SriEnvironment.TEST,new AuthorizationReply(KEY,queried,records.size(),records));

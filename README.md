@@ -500,7 +500,8 @@ POST `/{id}/cancel` under the documents collection is local cancellation
 only before the first-ever claim. POST `/{id}/retry-issuance` starts a new
 job on the same document after unmarked local/technical issuance failure;
 concurrent requests for outstanding retry work coalesce. POST
-`/{id}/reconcile` is authorization lookup only, never resubmission. See
+`/{id}/reconcile` schedules authorization lookup. A writer can use
+`/{id}/resubmit` with an Idempotency-Key to [recover an uncertain reception](docs/issuance-recovery.md#controlled-resubmission). See
 [issuance recovery](docs/issuance-recovery.md), [queries](docs/document-queries.md),
 [cancellation](docs/local-cancellation.md), and [RIDE](docs/ride-rendering.md).
 

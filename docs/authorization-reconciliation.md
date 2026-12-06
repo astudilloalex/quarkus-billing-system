@@ -11,9 +11,10 @@ describes the access key as the authorization number and the asynchronous
 authorization result. The current 2.34 guide is still required for final
 fiscal-contract verification. The
 [pinned reference](https://github.com/AngeloBarzolaVillamar/open-api-facturacion-sri/blob/b41a7c79ba3fb2f0977efd3065bc126e1d9651ac/src/modules/sri/sri.service.ts)
-includes optional resubmission; **this service intentionally does not**.
+includes optional resubmission. The standalone `/reconcile` command grants lookup only.
+The separately keyed [resubmit command](issuance-recovery.md#controlled-resubmission) grants a single conditional send.
 
-The worker calls only `autorizacionComprobante`, using the existing document's
+For an ordinary reconciliation the worker calls only `autorizacionComprobante`, using the existing document's
 tenant-scoped access key and environment. It does not send reception, allocate
 another number, sign, or generate new unsigned/signed bytes. A received
 document is eligible. A processing/review-required document is eligible only

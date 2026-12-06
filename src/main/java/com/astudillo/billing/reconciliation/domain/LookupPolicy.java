@@ -13,22 +13,22 @@ public record LookupPolicy(int maxAttempts,Duration maxElapsed,Duration initialD
     }
     /** Before a call, allow the current claim if its attempt number is within the limit. */
     public Optional<LookupProgress.Outcome> beforeCall(LookupProgress progress,Instant now) {
-        return limit(progress,now,progress.attemptCount()>maxAttempts);
+        return limit(progress,now,progress.pollAttempts()>maxAttempts);
     }
     /** After an inconclusive call, allow another attempt only if one remains. */
     public Optional<LookupProgress.Outcome> afterCall(LookupProgress progress,Instant now) {
-        return limit(progress,now,progress.attemptCount()>=maxAttempts);
+        return limit(progress,now,progress.pollAttempts()>=maxAttempts);
     }
     private Optional<LookupProgress.Outcome> limit(LookupProgress progress,Instant now,boolean attemptsExhausted) {
-        if(!now.isBefore(progress.startedAt().plus(maxElapsed)))return Optional.of(ELAPSED_LIMIT);
+        if(!now.isBefore(progress.pollStart().plus(maxElapsed)))return Optional.of(ELAPSED_LIMIT);
         return attemptsExhausted?Optional.of(ATTEMPT_LIMIT):Optional.empty();
     }
     public Instant nextDue(LookupProgress progress,Instant now) {
         Duration delay=initialDelay;
-        for(int i=1;i<progress.attemptCount()&&delay.compareTo(maxDelay)<0;i++)
+        for(int i=1;i<progress.pollAttempts()&&delay.compareTo(maxDelay)<0;i++)
             delay=delay.compareTo(maxDelay.dividedBy(2))>0?maxDelay:delay.multipliedBy(2);
         var next=now.plus(delay);
-        var deadline=progress.startedAt().plus(maxElapsed);
+        var deadline=progress.pollStart().plus(maxElapsed);
         return next.isBefore(deadline)?next:deadline;
     }
 }

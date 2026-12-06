@@ -11,6 +11,7 @@ import com.astudillo.billing.job.domain.*;
 import com.astudillo.billing.reconciliation.domain.*;
 import com.astudillo.billing.shared.application.*;
 import com.astudillo.billing.sri.application.SriGateway.AuthorizationOutcome;
+import com.astudillo.billing.sri.application.SriGateway.AuthorizationReply;
 import com.astudillo.billing.tenant.application.CallerContext;
 import io.smallrye.mutiny.Uni;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -26,7 +27,7 @@ public class AuthorizationLookupCoordinator implements JobTerminalFailureHook {
     private static final Set<DocumentState> CANDIDATE_STATES=Set.of(
             DocumentState.PROCESSING,DocumentState.RECEIVED,DocumentState.REVIEW_REQUIRED);
     public sealed interface Start permits Ready,Stopped {}
-    public record Ready(DocumentIdentity identity) implements Start {}
+    public record Ready(DocumentIdentity identity,boolean resendAvailable) implements Start {}
     public record Stopped(JobHandler.Result result) implements Start {}
 
     private final DocumentRepository documents;
@@ -74,7 +75,7 @@ public class AuthorizationLookupCoordinator implements JobTerminalFailureHook {
                         var limit=policy.beforeCall(cycle,at);
                         if(limit.isPresent())return review(document,job,cycle,limit.get(),List.of(),at)
                                 .replaceWith((Start)new Stopped(new JobHandler.Completed()));
-                        return Uni.createFrom().item(new Ready(document.identity()));
+                        return Uni.createFrom().item(new Ready(document.identity(),cycle.resendAvailable()));
                     });
                 });
             });
@@ -100,7 +101,11 @@ public class AuthorizationLookupCoordinator implements JobTerminalFailureHook {
             AuthorizationOutcome response,Instant at){
         var identity=document.identity();
         var decision=AuthorizationDecision.classify(identity.accessKey(),identity.series().environment(),response);
-        return switch(decision){
+        // Preserve explicit processing/registration or ambiguous fiscal evidence across later empty lookups.
+        var remember = response instanceof AuthorizationReply reply
+                && (!reply.records().isEmpty() || decision instanceof AuthorizationDecision.Review)
+                ? progress.blockResend(job) : Uni.createFrom().voidItem();
+        return remember.chain(() -> switch(decision){
             case AuthorizationDecision.Final finalDecision -> finalDecision.authorized()?
                     authorize(document,job,cycle,finalDecision,at):reject(document,job,cycle,finalDecision,at);
             case AuthorizationDecision.Review ambiguous ->
@@ -118,7 +123,7 @@ public class AuthorizationLookupCoordinator implements JobTerminalFailureHook {
                 yield progress.record(job,limit.orElse(technical.reason()),at).replaceWith(
                         new JobHandler.Failed(technical.category(),technical.retryable()&&limit.isEmpty()));
             }
-        };
+        });
     }
 
     private Uni<JobHandler.Result> authorize(FiscalDocument document,BillingJob job,LookupProgress cycle,

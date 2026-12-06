@@ -582,6 +582,159 @@ class IssuanceWorkflowTest {
         assertFalse(VertxContextSupport.subscribeAndAwait(()->jobs.complete(original,clock.instant())));
     }
 
+    private static final LookupPolicy ONE_LOOKUP = new LookupPolicy(1, Duration.ofHours(1), Duration.ofSeconds(2), Duration.ofSeconds(2));
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void controlledResubmissionRecoversOneSignedInvoice(boolean firstSendReachedSri) throws Throwable {
+        String writer = OidcTokens.token(tenant, "billing-writer", "valid");
+        var body = invoiceFixture("invoice-zero.json");
+        var invoice = postInvoice(writer, "original-invoice", body);
+        var original = claim(invoice);
+        var unsigned = VertxContextSupport.subscribeAndAwait(() -> realPreparation.unsigned(invoice));
+        VertxContextSupport.subscribeAndAwait(() -> coordinator.storePrepared(original, UNSIGNED_XML, unsigned));
+        var signed = VertxContextSupport.subscribeAndAwait(() -> realPreparation.sign(invoice, certificate, unsigned));
+        VertxContextSupport.subscribeAndAwait(() -> realPreparation.validateSigned(invoice, signed));
+        VertxContextSupport.subscribeAndAwait(() -> coordinator.storePrepared(original, SIGNED_XML, signed));
+        var permit = VertxContextSupport.subscribeAndAwait(() -> coordinator.authorizeSend(original));
+        assertArrayEquals(signed, permit.signedBytes());
+        String key = invoice.identity().accessKey();
+        if (firstSendReachedSri) {
+            sri.mode.set(LoopbackSri.Mode.REGISTER_THEN_DROP);
+            assertInstanceOf(SriGateway.Failure.class, VertxContextSupport.subscribeAndAwait(
+                    () -> sri.gateway.receive(SriEnvironment.TEST, key, permit.signedBytes())));
+        }
+        // Process disappears after the first marker. SRI registration can precede visibility in authorization.
+        clock.advance(LEASE.plusSeconds(1));
+        run();
+        sri.lookupResponse.set(queried -> authorizationReply(queried));
+        runLookup(invoice, ONE_LOOKUP, 5);
+        assertEquals(REVIEW_REQUIRED, document(invoice).state());
+        assertEquals(firstSendReachedSri ? 1 : 0, sri.receptions.get());
+        String route = "/api/v1/documents/" + invoice.identity().id() + "/resubmit";
+        String op = "recover-invoice";
+        given().auth().oauth2(OidcTokens.token(other,"billing-admin","valid")).header("Idempotency-Key",op).post(route).then().statusCode(404);
+        given().auth().oauth2(OidcTokens.token(tenant,"billing-reader","valid")).header("Idempotency-Key",op).post(route).then().statusCode(403);
+        given().auth().oauth2(writer).post(route).then().statusCode(400);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var start = new CountDownLatch(1);
+            Callable<Integer> request = () -> {
+                start.await();
+                return given().auth().oauth2(writer).header("Idempotency-Key",op).post(route).statusCode();
+            };
+            var a = pool.submit(request);
+            var b = pool.submit(request);
+            start.countDown();
+            assertEquals(202, a.get(15,TimeUnit.SECONDS));
+            assertEquals(202, b.get(15,TimeUnit.SECONDS));
+        }
+        given().auth().oauth2(writer).header("Idempotency-Key","another-command").post(route).then().statusCode(409);
+        assertEquals(2, countJobs(invoice.identity().id(), AUTHORIZATION_LOOKUP));
+        sri.mode.set(LoopbackSri.Mode.REGISTER_ONCE);
+        runLookup(invoice, ONE_LOOKUP, 5, true);
+        assertEquals(firstSendReachedSri ? 2 : 1, sri.receptions.get());
+        assertEquals(1, sri.registrations.size());
+        for (byte[] transmitted : sri.received) assertArrayEquals(signed, transmitted);
+        assertArrayEquals(signed, sri.registrations.get(key));
+        assertEquals(original.claimToken(), metadata(invoice).receptionToken());
+        assertEquals(firstSendReachedSri ? REVIEW_REQUIRED : RECEIVED, document(invoice).state());
+        // The next observation comes from the one fiscal registration in the simulated SRI.
+        sri.lookupResponse.set(queried -> authorizationReply(queried, authorizationRecord("AUTORIZADO", invoice, sri.registrations.get(queried))));
+        clock.advance(Duration.ofSeconds(2));
+        runLookup(invoice, ONE_LOOKUP, 5);
+        assertEquals(AUTHORIZED, document(invoice).state());
+        given().auth().oauth2(writer).header("Idempotency-Key",op).post(route).then().statusCode(202);
+        given().auth().oauth2(writer).header("Idempotency-Key","after-authorization").post(route).then().statusCode(409);
+        assertEquals(invoice.identity(), postInvoice(writer, "original-invoice", body).identity());
+        assertEquals(1, countTenantDocuments());
+        assertEquals(1, countJobs(invoice.identity().id(), ISSUANCE));
+        assertEquals(1, authorizedArtifactCount(invoice));
+        assertEquals(1, countJobs(invoice.identity().id(), RIDE_RENDER));
+        assertEquals(2, countJobs(invoice.identity().id(), AUTHORIZATION_LOOKUP));
+    }
+
+    private FiscalDocument reviewedUncertainDocument() throws Throwable {
+        var doc = acceptNew();
+        sri.mode.set(LoopbackSri.Mode.CLOSE_AFTER_REQUEST);
+        run();
+        sri.lookupResponse.set(queried -> authorizationReply(queried));
+        runLookup(doc, ONE_LOOKUP, 5);
+        assertEquals(REVIEW_REQUIRED, document(doc).state());
+        return doc;
+    }
+
+    private ReceptionResubmission resubmissionService() {
+        return new ReceptionResubmission(documents, issuance, lookupProgress, jobs, artifacts, tx, clock);
+    }
+
+    @Test void controlledResubmissionUsesExistingAuthorizationWithoutASecondTransmission() throws Throwable {
+        var doc = reviewedUncertainDocument();
+        String record = authorizationRecord("AUTORIZADO", doc, artifact(doc, SIGNED_XML));
+        VertxContextSupport.subscribeAndAwait(() -> resubmissionService().request(caller, doc.identity().id(), "recover"));
+        sri.lookupResponse.set(key -> authorizationReply(key, record));
+        runLookup(doc, ONE_LOOKUP, 5, true);
+        assertEquals(1, sri.receptions.get());
+        assertEquals(AUTHORIZED, document(doc).state());
+        assertNull(cycle(lastLookupClaim.get()).resendStartedAt());
+    }
+
+    @Test void controlledResubmissionLeaseRecoveryConsumesPermitOnceAndRequiresANewCommand() throws Throwable {
+        var doc = reviewedUncertainDocument();
+        var recovery = resubmissionService();
+        VertxContextSupport.subscribeAndAwait(() -> recovery.request(caller, doc.identity().id(), "command-one"));
+        var claim = claimLookup(doc);
+        var empty = VertxContextSupport.subscribeAndAwait(() -> sri.gateway.authorize(SriEnvironment.TEST, doc.identity().accessKey()));
+        assertTrue(VertxContextSupport.subscribeAndAwait(() -> recovery.permit(claim, doc.identity(), empty)).isPresent());
+        assertTrue(VertxContextSupport.subscribeAndAwait(() -> recovery.permit(claim, doc.identity(), empty)).isEmpty());
+        // Crash before the socket write. An expired claim resumes polling and cannot spend the same permit.
+        clock.advance(LEASE.plusSeconds(1));
+        runLookup(doc, ONE_LOOKUP, 5, true);
+        assertEquals(JobStatus.COMPLETED, lookupJob(claim.id()).status());
+        VertxContextSupport.subscribeAndAwait(() -> recovery.request(caller, doc.identity().id(), "command-one"));
+        assertEquals(2, countJobs(doc.identity().id(), AUTHORIZATION_LOOKUP));
+        assertEquals(1, sri.receptions.get());
+        VertxContextSupport.subscribeAndAwait(() -> recovery.request(caller, doc.identity().id(), "command-two"));
+        sri.mode.set(LoopbackSri.Mode.REGISTER_ONCE);
+        runLookup(doc, DEFAULT_LOOKUP, 5, true);
+        assertEquals(2, sri.receptions.get());
+        assertEquals(RECEIVED, document(doc).state());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"43", "45", "70"})
+    void controlledResubmissionStopsOnRegisteredOrProcessingReceipt(String code) throws Throwable {
+        var doc = reviewedUncertainDocument();
+        var recovery = resubmissionService();
+        VertxContextSupport.subscribeAndAwait(() -> recovery.request(caller, doc.identity().id(), "recover"));
+        sri.mode.set(LoopbackSri.Mode.KEY_REGISTERED);
+        sri.registrationCode.set(code);
+        runLookup(doc, ONE_LOOKUP, 5, true);
+        clock.advance(Duration.ofSeconds(2));
+        runLookup(doc, ONE_LOOKUP, 5, true);
+        assertEquals(REVIEW_REQUIRED, document(doc).state());
+        var conflict = assertThrows(UseCaseFailure.class, () -> VertxContextSupport.subscribeAndAwait(
+                () -> recovery.request(caller, doc.identity().id(), "do-not-send-again")));
+        assertEquals("RESUBMISSION_NOT_ELIGIBLE", conflict.code());
+        assertEquals(2, sri.receptions.get());
+        assertEquals(0, authorizedArtifactCount(doc));
+    }
+
+    @Test void controlledResubmissionNeverSendsAfterProcessingEvidenceOrLookupFailure() throws Throwable {
+        var invoice = reviewedUncertainDocument();
+        var service = resubmissionService();
+        VertxContextSupport.subscribeAndAwait(() -> service.request(caller, invoice.identity().id(), "manual-recovery"));
+        sri.lookupResponse.set(queried -> null);
+        runLookup(invoice, DEFAULT_LOOKUP, 5, true);
+        assertEquals(1, sri.receptions.get());
+        clock.advance(Duration.ofSeconds(5));
+        sri.lookupResponse.set(queried -> authorizationReply(queried, "<autorizacion><estado>EN PROCESO</estado></autorizacion>"));
+        runLookup(invoice, DEFAULT_LOOKUP, 5, true);
+        clock.advance(Duration.ofSeconds(10));
+        sri.lookupResponse.set(queried -> authorizationReply(queried));
+        runLookup(invoice, DEFAULT_LOOKUP, 5, true);
+        assertEquals(1, sri.receptions.get(), "Positive SRI evidence survives a later empty response");
+    }
+
     @Test void crashBeforeMarkerReusesSignedArtifactAndCrashBetweenMarkerAndSendSchedulesLookup()throws Throwable {
         var before=acceptNew();var old=claim(before);
         byte[] signed=prepareAndStore(before,old);
@@ -970,8 +1123,12 @@ class IssuanceWorkflowTest {
         return new AuthorizationLookupCoordinator(documents,issuance,jobs,lookupProgress,artifacts,tx,clock,policy);
     }
     private void runLookup(FiscalDocument accepted,LookupPolicy policy,int failureMax)throws Throwable{
+        runLookup(accepted,policy,failureMax,false);
+    }
+    private void runLookup(FiscalDocument accepted,LookupPolicy policy,int failureMax,boolean allowResubmission)throws Throwable{
         var gateway=new SriGateway(){
             @Override public Uni<ReceptionOutcome> receive(SriEnvironment environment,String key,byte[] xml){
+                if (allowResubmission) return sri.gateway.receive(environment,key,xml);
                 return Uni.createFrom().failure(new AssertionError("Reconciliation must never receive."));
             }
             @Override public Uni<AuthorizationOutcome> authorize(SriEnvironment environment,String key){
@@ -979,7 +1136,8 @@ class IssuanceWorkflowTest {
                 return sri.gateway.authorize(environment,key).invoke(lastLookupResponse::set);
             }
         };
-        var lookup=new AuthorizationLookupWorker(lookupCoordinator(policy),gateway);
+        var lookup=new AuthorizationLookupWorker(lookupCoordinator(policy),gateway,resubmissionService());
+        var unexpectedFailure = new AtomicReference<Throwable>();
         // All rows are disposable fixtures. In this shared test database, drain
         // unrelated due lookup jobs without SOAP to isolate each target fixture.
         var scoped=new JobHandler(){
@@ -987,11 +1145,12 @@ class IssuanceWorkflowTest {
             @Override public Uni<Result> handle(BillingJob claim){
                 if(!claim.tenantId().equals(tenant)||!claim.documentId().equals(accepted.identity().id()))
                     return Uni.createFrom().item(new Completed());
-                lastLookupClaim.set(claim);return lookup.handle(claim);
+                lastLookupClaim.set(claim);return lookup.handle(claim).onFailure().invoke(unexpectedFailure::set);
             }
         };
         var lookupRunner=new JobRunner(jobs,clock,1000,LEASE,failureMax,Duration.ofSeconds(5),Duration.ofMinutes(5));
         VertxContextSupport.subscribeAndAwait(()->lookupRunner.runBatch(List.of(scoped)));
+        if (allowResubmission && unexpectedFailure.get()!=null) throw unexpectedFailure.get();
     }
     private BillingJob claimLookup(FiscalDocument doc)throws Throwable{
         var claimed=VertxContextSupport.subscribeAndAwait(()->jobs.claimDue(Set.of(AUTHORIZATION_LOOKUP),clock.instant(),LEASE,1000));
@@ -2411,11 +2570,13 @@ class IssuanceWorkflowTest {
     }
 
     static final class LoopbackSri implements AutoCloseable {
-        enum Mode { RECEIVED,RETURNED,KEY_REGISTERED,CLOSE_AFTER_REQUEST,READ_TIMEOUT }
+        enum Mode { RECEIVED,RETURNED,KEY_REGISTERED,CLOSE_AFTER_REQUEST,READ_TIMEOUT,REGISTER_ONCE,REGISTER_THEN_DROP }
         final AtomicReference<Mode> mode=new AtomicReference<>(Mode.RECEIVED);
         final AtomicInteger receptions=new AtomicInteger(),lookups=new AtomicInteger();
         final AtomicReference<Function<String,String>> lookupResponse=new AtomicReference<>(key->null);
         final List<String> queriedKeys=Collections.synchronizedList(new ArrayList<>());
+        final AtomicReference<String> registrationCode = new AtomicReference<>("43");
+        final Map<String,byte[]> registrations = new ConcurrentHashMap<>();
         final List<byte[]> received=Collections.synchronizedList(new ArrayList<>());
         final HttpServer server;
         final ExecutorService executor;
@@ -2432,10 +2593,16 @@ class IssuanceWorkflowTest {
                     if(mode.get()==Mode.CLOSE_AFTER_REQUEST)return;
                     if(mode.get()==Mode.READ_TIMEOUT){Thread.sleep(1000);return;}
                     String key=xmlValue(xml,"claveAcceso");
-                    String contents=switch(mode.get()){
+                    Mode replyMode=mode.get();
+                    if (replyMode==Mode.REGISTER_ONCE || replyMode==Mode.REGISTER_THEN_DROP) {
+                        boolean duplicate=registrations.putIfAbsent(key, xml)!=null;
+                        if (replyMode==Mode.REGISTER_THEN_DROP) return;
+                        replyMode=duplicate ? Mode.KEY_REGISTERED : Mode.RECEIVED;
+                    }
+                    String contents=switch(replyMode){
                         case RECEIVED->"<estado>RECIBIDA</estado><comprobantes/>";
                         case RETURNED,KEY_REGISTERED->"<estado>DEVUELTA</estado><comprobantes><comprobante><claveAcceso>"+key+
-                                "</claveAcceso><mensajes><mensaje><identificador>"+(mode.get()==Mode.RETURNED?"35":"43")+
+                                "</claveAcceso><mensajes><mensaje><identificador>"+(replyMode==Mode.RETURNED?"35":registrationCode.get())+
                                 "</identificador><mensaje>Mensaje sintético</mensaje><tipo>ERROR</tipo></mensaje></mensajes></comprobante></comprobantes>";
                         default->throw new IllegalStateException();
                     };
