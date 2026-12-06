@@ -16,4 +16,6 @@ public interface LocationRepository {
     Uni<List<EmissionPoint>> listPoints(UUID tenant, UUID establishment, RecordStatus status, UUID after, int limit);
     Uni<Optional<EmissionPoint>> updatePoint(UUID tenant, UUID establishment, UUID id, UnaryOperator<EmissionPoint> change);
     Uni<Optional<EmissionSite>> resolvePoint(UUID tenant, UUID point);
+    /** Caller transaction: lock immutable ancestry in issuer/establishment/point order. */
+    Uni<Optional<EmissionSite>> lockForIssuance(UUID tenant,UUID issuer,UUID point);
 }

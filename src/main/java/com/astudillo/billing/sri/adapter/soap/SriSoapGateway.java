@@ -12,7 +12,7 @@ import java.net.URI;
 import java.time.Duration;
 
 @ApplicationScoped
-public class SriSoapGateway implements SriGateway {
+public class SriSoapGateway implements SriGateway,AutoCloseable {
     private final SriSoapClient client;
     private final SoapContractPins pins=new SoapContractPins();
 
@@ -46,7 +46,7 @@ public class SriSoapGateway implements SriGateway {
         return new Failure(operation,FailureKind.CONTRACT_UNAVAILABLE,false,null,"The official local SRI WSDL pins are unavailable or inconsistent.");
     }
 
-    @PreDestroy void close() {
+    @PreDestroy @Override public void close() {
         try {client.close();}
         catch(IOException ignored) { /* No fiscal data in shutdown logs. */ }
     }

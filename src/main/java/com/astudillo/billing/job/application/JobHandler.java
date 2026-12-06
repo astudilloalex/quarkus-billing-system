@@ -12,8 +12,10 @@ public interface JobHandler {
     JobKind kind();
     Uni<Result> handle(BillingJob claim);
 
-    sealed interface Result permits Completed,Deferred,Failed {}
+    sealed interface Result permits Completed,Deferred,Failed,LostOwnership {}
     record Completed() implements Result {}
+    /** No operation was authorized; leave the expired claim available for recovery. */
+    record LostOwnership() implements Result {}
     record Deferred(Instant due) implements Result {}
     record Failed(FailureCategory category,boolean retryable) implements Result {}
 }

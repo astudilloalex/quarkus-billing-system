@@ -126,6 +126,31 @@ public class PanacheLocationRepository implements LocationRepository {
             }));
     }
 
+    @Override
+    public Uni<Optional<EmissionSite>> lockForIssuance(UUID tenant,UUID expectedIssuer,UUID pointId) {
+        return Panache.getSession().chain(session->{
+            if(session.currentTransaction()==null)return Uni.createFrom().failure(new IllegalStateException("Caller transaction required for issuance hierarchy."));
+            // Read only immutable parent IDs first, then acquire actual row
+            // locks in parent-to-child order. No stale entity is cached by
+            // the ID projections.
+            return session.createQuery("select p.establishmentId from EmissionPointEntity p where p.tenantId=:tenant and p.id=:point",UUID.class)
+                    .setParameter("tenant",tenant).setParameter("point",pointId).getSingleResultOrNull()
+                    .chain(estId->{
+                        if(estId==null)return Uni.createFrom().item(Optional.empty());
+                        return session.createQuery("select e.issuerId from EstablishmentEntity e where e.tenantId=:tenant and e.id=:est",UUID.class)
+                                .setParameter("tenant",tenant).setParameter("est",estId).getSingleResultOrNull()
+                                .chain(issuerId->{
+                                    if(!expectedIssuer.equals(issuerId))return Uni.createFrom().item(Optional.empty());
+                                    return issuer(tenant,issuerId,true).chain(parent->establishment(tenant,estId,true)
+                                            .chain(est->points.find("tenantId = ?1 and id = ?2",tenant,pointId)
+                                                    .withLock(LockModeType.PESSIMISTIC_WRITE).firstResult()
+                                                    .map(point->point==null?Optional.empty():Optional.of(
+                                                            new EmissionSite(parent.toDomain(),est.toDomain(),point.toDomain())))));
+                                });
+                    });
+        });
+    }
+
     private static UseCaseFailure duplicate() {
         return new UseCaseFailure(UseCaseFailure.Kind.CONFLICT, "LOCATION_CODE_CONFLICT",
                 "This code already exists under the selected parent.");

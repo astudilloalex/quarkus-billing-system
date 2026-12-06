@@ -60,12 +60,16 @@ public class JobRunner {
                 .onFailure().recoverWithItem(new JobHandler.Failed(FailureCategory.HANDLER_FAILURE,true))
                 .chain(result -> {
                     Instant now=clock.instant();
-                    return switch(result) {
+                    if(result instanceof JobHandler.LostOwnership)
+                        return Uni.createFrom().item(Disposition.LOST);
+                    Uni<Boolean> update=switch(result) {
                         case JobHandler.Completed ignored -> repository.complete(job,now);
                         case JobHandler.Deferred deferred -> repository.defer(job,now,deferred.due());
                         case JobHandler.Failed failed -> repository.fail(job,now,failed.category(),failed.retryable(),retry);
+                        case JobHandler.LostOwnership ignored -> throw new IllegalStateException();
                     };
-                }).map(finalized -> finalized ? Disposition.FINALIZED : Disposition.LOST);
+                    return update.map(finalized -> finalized ? Disposition.FINALIZED : Disposition.LOST);
+                });
         });
     }
 }

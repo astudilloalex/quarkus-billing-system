@@ -1,16 +1,22 @@
 package com.astudillo.billing.job.adapter.persistence;
 
 import com.astudillo.billing.job.application.JobRepository;
+import com.astudillo.billing.job.application.JobClaimHook;
 import com.astudillo.billing.job.domain.*;
 import com.astudillo.billing.shared.application.UseCaseFailure;
 import io.quarkus.hibernate.reactive.panache.*;
 import io.smallrye.mutiny.Uni;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
+import jakarta.persistence.LockModeType;
 import java.time.*;
 import java.util.*;
 
 @ApplicationScoped
 public class PanacheJobRepository implements JobRepository,PanacheRepositoryBase<JobEntity,UUID> {
+    private final Instance<JobClaimHook> hooks;
+    public PanacheJobRepository(Instance<JobClaimHook> hooks){this.hooks=hooks;}
+
     private static final String ENQUEUE="""
         WITH inserted AS (
             INSERT INTO billing.billing_jobs AS existing
@@ -61,8 +67,20 @@ public class PanacheJobRepository implements JobRepository,PanacheRepositoryBase
                 .setParameter("issuance",kinds.contains(JobKind.ISSUANCE))
                 .setParameter("lookup",kinds.contains(JobKind.AUTHORIZATION_LOOKUP))
                 .setParameter("batch",batch).setParameter("now",now).setParameter("until",now.plus(lease))
-                .getResultList().chain(ids -> ids.isEmpty()?Uni.createFrom().item(List.of()):
-                    find("id in ?1 order by dueAt,id",ids).list().map(rows -> rows.stream().map(JobEntity::toDomain).toList()))));
+                .getResultList().chain(ids -> ids.isEmpty()?Uni.createFrom().item(List.<BillingJob>of()):
+                    find("id in ?1 order by dueAt,id",ids).list().map(rows -> rows.stream().map(JobEntity::toDomain).toList()))
+                .chain(claimed->applyClaimHooks(claimed,now))));
+    }
+
+    private Uni<List<BillingJob>> applyClaimHooks(List<BillingJob> claimed,Instant now) {
+        Uni<Void> state=Uni.createFrom().voidItem();
+        var registered=hooks.stream().toList();
+        for(var job:claimed) {
+            for(var hook:registered) if(hook.kind()==job.kind()) {
+                state=state.chain(()->hook.onClaim(job,now));
+            }
+        }
+        return state.replaceWith(claimed);
     }
 
     @Override public Uni<Optional<BillingJob>> findJob(UUID tenant,UUID id) {
@@ -74,6 +92,14 @@ public class PanacheJobRepository implements JobRepository,PanacheRepositoryBase
         var parameters=ownershipParameters(job);
         parameters.put("now",now);
         return Panache.withSession(() -> count(CURRENT,parameters).map(n -> n==1));
+    }
+
+    @Override public Uni<Boolean> lockCurrentClaim(BillingJob job,Instant now) {
+        return Panache.getSession().chain(session->{
+            if(session.currentTransaction()==null)return Uni.createFrom().failure(new IllegalStateException("Caller transaction required for claim lock."));
+            var parameters=ownershipParameters(job);parameters.put("now",now);
+            return find(CURRENT,parameters).withLock(LockModeType.PESSIMISTIC_WRITE).firstResult().map(Objects::nonNull);
+        });
     }
 
     @Override public Uni<Boolean> complete(BillingJob claim,Instant now) {
