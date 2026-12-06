@@ -1,0 +1,49 @@
+{
+  "issuerId": "00000000-0000-4000-8000-000000000010",
+  "emissionPointId": "00000000-0000-4000-8000-000000000012",
+  "issueDate": "2026-04-08",
+  "buyer": {
+    "identificationTypeCode": "05",
+    "identificationNumber": "0100000000",
+    "legalName": "Synthetic Buyer",
+    "address": "Fixture address",
+    "email": "buyer@example.invalid"
+  },
+  "modifiedDocument": {
+    "typeCode": "01",
+    "number": "001-002-000000122",
+    "issueDate": "2025-02-07"
+  },
+  "reason": "Return of one damaged unit",
+  "lines": [
+    {
+      "productCode": "RETURN-01",
+      "auxiliaryCode": "0002",
+      "description": "Returned units",
+      "quantity": 2,
+      "unitPrice": 10.0,
+      "discount": 1.0,
+      "taxes": [
+        {
+          "taxCode": "2",
+          "rateCode": "4",
+          "rate": 15,
+          "taxableBase": 19.0,
+          "amount": 2.85
+        }
+      ],
+      "attributes": [
+        {
+          "name": "Condition",
+          "value": "Synthetic return"
+        }
+      ]
+    }
+  ],
+  "additionalFields": [
+    {
+      "name": "Return reference",
+      "value": "Local fixture"
+    }
+  ]
+}
