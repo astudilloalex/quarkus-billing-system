@@ -10,7 +10,16 @@ import java.util.UUID;
 public record Issuer(UUID id, UUID tenantId, String taxId, String legalName, String tradeName,
                      String headOfficeAddress, boolean accountingRequired, String specialTaxpayerNumber,
                      String withholdingAgentCode, boolean rimpeTaxpayer, SriEnvironment environment,
-                     RecordStatus status, Instant createdAt, Instant updatedAt) {
+                     RecordStatus status, Instant createdAt, Instant updatedAt, boolean isdWithholdingAgent) {
+    public Issuer(UUID id, UUID tenantId, String taxId, String legalName, String tradeName,
+                  String headOfficeAddress, boolean accountingRequired, String specialTaxpayerNumber,
+                  String withholdingAgentCode, boolean rimpeTaxpayer, SriEnvironment environment,
+                  RecordStatus status, Instant createdAt, Instant updatedAt) {
+        this(id, tenantId, taxId, legalName, tradeName, headOfficeAddress, accountingRequired,
+                specialTaxpayerNumber, withholdingAgentCode, rimpeTaxpayer, environment, status,
+                createdAt, updatedAt, false);
+    }
+
     public Issuer {
         Objects.requireNonNull(id);
         Objects.requireNonNull(tenantId);

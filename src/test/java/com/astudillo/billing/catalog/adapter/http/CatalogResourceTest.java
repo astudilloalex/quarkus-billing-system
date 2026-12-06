@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import java.time.*;
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -85,8 +86,40 @@ class CatalogResourceTest {
         assertEquals("OUT_OF_SCOPE",out.classification()); assertNull(out.percentage());
         assertThrows(UseCaseFailure.class, () -> VertxContextSupport.subscribeAndAwait(() ->
             catalog.requireFiscal(CatalogKind.TRANSFER_REASONS, "", "01", LocalDate.parse("2026-02-07"), "reason")));
+        for (String day : List.of("2025-12-31", "2026-01-01", "2026-02-07")) {
+            var on = LocalDate.parse(day);
+            var entry = VertxContextSupport.subscribeAndAwait(() ->
+                    catalog.requireFiscal(CatalogKind.TAX_RATES, "2", "4", on, "rateCode"));
+            assertEquals(0, new BigDecimal("15").compareTo(entry.percentage()));
+            var page = VertxContextSupport.subscribeAndAwait(() -> catalog.list(CatalogKind.TAX_RATES, on, null, 100));
+            assertEquals(1, page.items().stream().filter(it -> it.parentCode().equals("2") && it.code().equals("4")).count());
+        }
         assertThrows(UseCaseFailure.class, () -> VertxContextSupport.subscribeAndAwait(() ->
-            catalog.requireFiscal(CatalogKind.TAX_RATES, "2", "4", LocalDate.parse("2026-02-07"), "rateCode")));
+            catalog.requireFiscal(CatalogKind.TAX_RATES, "2", "4", LocalDate.parse("2024-03-31"), "rateCode")));
+    }
+
+    @Test
+    void incomeAndImportDatesFollowEachPublishedRevision() throws Throwable {
+        var income=CatalogKind.WITHHOLDING_CODES;
+        checkRate(income,"1","307","2026-02-28","2");
+        checkRate(income,"1","307","2026-03-01","3");
+        checkRate(income,"1","336","2026-01-01","0.2");
+        var imports=CatalogKind.ISD_IMPORT_SUBHEADINGS;
+        checkRate(imports,"6","2520200000","2026-05-31","2.5");
+        checkRate(imports,"6","1507100000","2026-06-01","2.5");
+        checkRate(imports,"6","0303420000","2026-08-01","2.5");
+        checkRate(imports,"6","9602001000","2026-08-01","0");
+        checkRate(imports,"6","0105110010","2026-12-31","2.5");
+        for (var pair:List.of(List.of("2520200000","2026-06-01"),List.of("0303420000","2026-07-31"),
+                List.of("0105110010","2026-01-31"),List.of("0105110010","2027-01-01"))) {
+            assertThrows(UseCaseFailure.class,()->VertxContextSupport.subscribeAndAwait(()->catalog.requireFiscal(
+                    imports,"6",pair.get(0),LocalDate.parse(pair.get(1)),"subheading")));
+        }
+    }
+
+    private void checkRate(CatalogKind catalogKind,String family,String code,String date,String rate) throws Throwable {
+        var entry=VertxContextSupport.subscribeAndAwait(()->catalog.requireFiscal(catalogKind,family,code,LocalDate.parse(date),"code"));
+        assertEquals(0,entry.percentage().compareTo(new BigDecimal(rate)));
     }
 
     @Test

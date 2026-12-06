@@ -254,17 +254,16 @@ operations explicit and leaves numbering to the sequence story.
 
 All authenticated billing roles can read
 `GET /api/v1/catalogs/{catalog}?effectiveOn=YYYY-MM-DD` (default: current date
-in Ecuador's mainland time zone, America/Guayaquil). The six catalog names
+in Ecuador's mainland time zone, America/Guayaquil). The catalog names
 are tax-rates, withholding-codes, payment-methods, identification-types,
-supporting-document-types and transfer-reasons. Responses use
+supporting-document-types, transfer-reasons, foreign-payment-countries and isd-import-subheadings. Responses use
 `{items,nextCursor}`, with UUID cursor and limit 1–100 (default 20), sorted
 by parent code then code. Codes are strings. Entries include source identity,
 classification and known date bounds. Application-specific transfer reasons
 are marked and not accepted as official fiscal codes.
 
 The [seed manifest](docs/catalog-seed-manifest.md) records verified,
-corrected and deferred upstream values, including an unresolved current
-general VAT period. Do not treat this initial catalog as a tax determination;
+corrected and deferred upstream values, including the general 15% VAT period in 2026. Do not treat this initial catalog as a tax determination;
 when a fiscal rule has not been verified, the shared resolver rejects it
 rather than using an unsupported rate. Shared catalogs are read-only to all
 tenant roles and change only through reviewed migrations.

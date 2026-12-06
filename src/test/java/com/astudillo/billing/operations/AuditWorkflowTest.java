@@ -57,7 +57,7 @@ class AuditWorkflowTest {
 
         var caller=new CallerContext(a,"rollback-actor",Set.of("billing-admin"));
         var rolled=new IssuerService.Patch(Change.supplied("Rolled back"),Change.absent(),Change.absent(),Change.absent(),
-                Change.absent(),Change.absent(),Change.absent(),Change.absent(),Change.absent());
+                Change.absent(),Change.absent(),Change.absent(),Change.absent(),Change.absent(),Change.absent());
         assertThrows(IllegalStateException.class,()->VertxContextSupport.subscribeAndAwait(()->tx.inTransaction(()->
                 issuers.patch(caller,id,rolled).chain(value->Uni.createFrom().failure(new IllegalStateException("rollback fixture"))))));
         given().auth().oauth2(admin).get(path).then().statusCode(200).body("legalName",equalTo("ISSUER-REDACTION-SENTINEL"));
