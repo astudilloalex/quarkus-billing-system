@@ -1,0 +1,25 @@
+[Unit]
+Description=Quarkus billing JVM service
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=localhost/quarkus-billing-system:0.1.0-local
+ContainerName=quarkus-billing
+EnvironmentFile=%h/.config/quarkus-billing/billing.env
+Environment=BILLING_MANAGEMENT_HOST=0.0.0.0
+Environment=BILLING_MANAGEMENT_PORT=9000
+PublishPort=127.0.0.1:8080:8080
+PublishPort=127.0.0.1:9000:9000
+HealthCmd=java -cp /opt/billing-probe HealthProbe http://127.0.0.1:9000/q/health/ready
+HealthInterval=15s
+HealthTimeout=5s
+HealthStartPeriod=45s
+StopTimeout=15
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120
+
+[Install]
+WantedBy=default.target
