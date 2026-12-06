@@ -31,6 +31,7 @@ import com.astudillo.billing.xml.adapter.FiscalWireMapper;
 import jakarta.enterprise.inject.Instance;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.quarkus.test.junit.QuarkusMock;
 import com.astudillo.billing.issuer.domain.Issuer;
@@ -1303,6 +1304,140 @@ class IssuanceWorkflowTest {
         assertEquals(1,foreignXml.getElementsByTagName("docSustento").getLength());assertEquals("01",xmlText(foreignXml,"pagoLocExt"));
         runMappedDocument(foreign,withholdingMapper);assertEquals(RECEIVED,document(foreign).state());
         assertEquals(2,sri.receptions.get());assertEquals(2,countTenantDocuments());
+    }
+
+    @Test void invoiceUsesGeneralVatIn2026() throws Throwable {
+        String token=OidcTokens.token(tenant,"billing-writer","valid");
+        var body=invoiceFixture("invoice-mixed.json").put("issueDate","2026-02-07");
+        var accepted=authorizeMapped(token,body,"invoices",invoiceMapper);
+        var xml=xmlDocument(VerifiedWireFixture.serialize(accepted,invoiceMapper));
+        assertEquals("35.50",xmlText(xml,"importeTotal"));
+    }
+
+    @Test void incomeUsesEarlierEventAndKeepsVatBaseSeparate() throws Throwable {
+        String route="/api/v1/withholding-certificates", token=OidcTokens.token(tenant,"billing-writer","valid");
+        var body=invoiceFixture("withholding-income.json");
+        String rowPath="supportingDocuments[0].withholdings[0].";
+        assertFiscalError(token,body,422,rowPath+"taxTypeCode",route);
+        configureWithholding(Map.of("withholdingAgentCode","1"));
+        var february=body.deepCopy().put("fiscalPeriod","2026-02");
+        var febSource=(ObjectNode)february.at("/supportingDocuments/0");
+        febSource.put("creditDate","2026-02-28");
+        assertFiscalError(token,february,422,rowPath+"rate",route);
+        ((ObjectNode)febSource.at("/withholdings/0")).put("rate",2).put("amount",2);
+        var missing=body.deepCopy();
+        ((ObjectNode)missing.at("/supportingDocuments/0")).remove(List.of("creditDate","paymentDate"));
+        assertFiscalError(token,missing,422,"supportingDocuments[0].paymentDate",route);
+        var conditional=body.deepCopy();
+        ((ObjectNode)conditional.at("/supportingDocuments/0/withholdings/0")).put("withholdingCode","3481");
+        assertFiscalError(token,conditional,422,rowPath+"withholdingCode",route);
+        assertEquals(0,countTenantDocuments());
+        assertEquals(0,countTenantJobs());
+        var earlier=authorizeMapped(token,february,"withholding-certificates",withholdingMapper);
+        assertEquals(new BigDecimal("6.50"),earlier.snapshot().fiscalData().get("totalWithheld"));
+        var accepted=postFiscalDocument(token,"income-mar",body,route);
+        assertEquals(new BigDecimal("7.50"),accepted.snapshot().fiscalData().get("totalWithheld"));
+        assertEquals(accepted.identity().id(),postFiscalDocument(token,"income-mar",body,route).identity().id());
+        var xml=xmlDocument(VerifiedWireFixture.serialize(accepted,withholdingMapper));
+        assertEquals("307",xmlText(xml,"codigoRetencion"));
+        assertEquals("3.00",xmlText(xml,"valorRetenido"));
+        runMappedDocument(accepted,withholdingMapper);
+        assertEquals(RECEIVED,document(accepted).state());
+        String record=authorizationRecord("AUTORIZADO",accepted,artifact(accepted,SIGNED_XML));
+        sri.lookupResponse.set(key->authorizationReply(key,record));
+        runLookup(accepted,DEFAULT_LOOKUP,5);
+        assertEquals(AUTHORIZED,document(accepted).state());
+    }
+
+    @Test void isdUsesTransferAndDatedImportEligibility() throws Throwable {
+        String route="/api/v1/withholding-certificates", token=OidcTokens.token(tenant,"billing-writer","valid");
+        var body=invoiceFixture("withholding-isd.json");
+        String rowPath="supportingDocuments[0].withholdings[0].";
+        assertFiscalError(token,body,422,rowPath+"taxTypeCode",route);
+        configureWithholding(Map.of("isdWithholdingAgent",true));
+        var wrongBase=body.deepCopy();
+        ((ObjectNode)wrongBase.at("/supportingDocuments/0/withholdings/0/outflow")).put("exemptAmount",100);
+        assertFiscalError(token,wrongBase,422,rowPath+"taxableBase",route);
+        for(String heading:List.of("0000000000","9602001000","2520200000")) {
+            var invalid=body.deepCopy();
+            ((ObjectNode)invalid.at("/supportingDocuments/0/withholdings/0/outflow")).put("tariffSubheading",heading);
+            assertFiscalError(token,invalid,422,rowPath+"outflow.tariffSubheading",route);
+        }
+        assertEquals(0,countTenantRows("billing.issuance_keys"));
+        var reduced=authorizeMapped(token,body,"withholding-certificates",withholdingMapper);
+        assertEquals(new BigDecimal("25.00"),reduced.snapshot().fiscalData().get("totalWithheld"));
+        var xml=xmlDocument(VerifiedWireFixture.serialize(reduced,withholdingMapper));
+        assertEquals("4586",xmlText(xml,"codigoRetencion")); assertEquals("331",xmlText(xml,"paisEfecPago"));
+        assertEquals("NO",xmlText(xml,"pagExtSujRetNorLeg"));
+
+        var general=body.deepCopy();
+        var row=(ObjectNode)general.at("/supportingDocuments/0/withholdings/0");
+        row.put("withholdingCode","4580").put("rate",5).put("taxableBase",900).put("amount",45);
+        var out=(ObjectNode)row.get("outflow");
+        out.put("operation","GENERAL_TRANSFER").put("exemptAmount",100).remove("tariffSubheading");
+        var ordinary=authorizeMapped(token,general,"withholding-certificates",withholdingMapper);
+        assertEquals(new BigDecimal("45.00"),ordinary.snapshot().fiscalData().get("totalWithheld"));
+    }
+
+    @Test void incomeTransportDividendAndTreatyUseDocumentedConditions() throws Throwable {
+        String route="/api/v1/withholding-certificates", token=OidcTokens.token(tenant,"billing-writer","valid");
+        configureWithholding(Map.of("withholdingAgentCode","1"));
+        var body=invoiceFixture("withholding-income.json").put("issueDate","2026-08-10").put("fiscalPeriod","2026-08");
+        var source=(ObjectNode)body.at("/supportingDocuments/0");
+        source.put("paymentDate","2026-08-07").put("creditDate","2026-08-07");
+        ((ArrayNode)source.get("withholdings")).remove(1);
+        var row=(ObjectNode)source.at("/withholdings/0");
+        String field="supportingDocuments[0].withholdings[0].";
+        row.put("withholdingCode","310").put("rate",0).put("amount",0);
+        assertFiscalError(token,body,422,field+"transportScenario",route);
+        row.put("transportScenario","CUSTOMER_MEMBER_VEHICLE");
+        var transport=authorizeMapped(token,body,"withholding-certificates",withholdingMapper);
+        assertEquals(new BigDecimal("0.00"),transport.snapshot().fiscalData().get("totalWithheld"));
+
+        row.remove("transportScenario"); row.put("withholdingCode","327").put("rate",12).put("amount",12)
+                .put("ownershipDisclosureFailure",false);
+        source.put("supportCode","10").put("typeCode","19");
+        assertFiscalError(token,body,422,field+"dividend",route);
+        row.putObject("dividend").put("corporateIncomeTax",17).put("profitYear","2025");
+        var dividend=authorizeMapped(token,body,"withholding-certificates",withholdingMapper);
+        assertEquals("2025",xmlText(xmlDocument(VerifiedWireFixture.serialize(dividend,withholdingMapper)),"ejerFisUtDiv"));
+
+        source.put("supportCode","02").put("typeCode","15").put("paymentLocationCode","02");
+        row.remove(List.of("dividend","ownershipDisclosureFailure"));
+        row.put("withholdingCode","509").put("rate",8).put("amount",8);
+        var foreign=source.putObject("foreignPayment").put("regimeCode","01").put("countryCode","331").put("treatyApplies",true)
+                .put("preferentialRegime",false).put("residenceCertificate","Synthetic certificate").put("isdApplies",true)
+                .put("beneficialOwner",true);
+        var treaty=authorizeMapped(token,body,"withholding-certificates",withholdingMapper);
+        var xml=xmlDocument(VerifiedWireFixture.serialize(treaty,withholdingMapper));
+        assertEquals("SI",xmlText(xml,"aplicConvDobTrib")); assertEquals(0,xml.getElementsByTagName("pagExtSujRetNorLeg").getLength());
+        foreign.put("countryCode","105");
+        assertFiscalError(token,body,422,field+"withholdingCode",route);
+    }
+
+    @Test void certifiedBananaPurchaseChecksItsBaseAndSourceDate() throws Throwable {
+        String token=OidcTokens.token(tenant,"billing-writer","valid"), route="/api/v1/withholding-certificates";
+        var body=invoiceFixture("withholding-income.json");
+        var source=(ObjectNode)body.at("/supportingDocuments/0");
+        ((ArrayNode)source.get("withholdings")).remove(1);
+        var row=(ObjectNode)source.at("/withholdings/0");
+        row.put("withholdingCode","338").put("rate",1).put("amount",1);
+        var banana=row.putObject("banana").put("boxes",10).put("unitPrice",10).put("minimumUnitPrice",8)
+                .put("certificate","Synthetic agricultural certificate").put("validFrom","2026-03-01").put("validUntil","2026-12-31");
+        String path="supportingDocuments[0].withholdings[0].";
+        assertFiscalError(token,body,422,path+"banana.certificate",route);
+        banana.put("validFrom","2026-02-01").put("boxes",11);
+        assertFiscalError(token,body,422,path+"taxableBase",route);
+        banana.put("boxes",10);
+        var accepted=authorizeMapped(token,body,"withholding-certificates",withholdingMapper);
+        var xml=xmlDocument(VerifiedWireFixture.serialize(accepted,withholdingMapper));
+        assertEquals("10",xmlText(xml,"numCajBan"));
+        assertEquals("10.00",xmlText(xml,"precCajBan"));
+    }
+
+    private void configureWithholding(Map<String,Object> patch) throws Exception {
+        given().auth().oauth2(OidcTokens.token(tenant,"billing-admin","valid")).contentType("application/json")
+                .body(json.writeValueAsString(patch)).patch("/api/v1/issuers/"+issuer).then().statusCode(200);
     }
 
     @Test void withholdingRejectsUnknownRatesDuplicateSourcesAndUnsupportedConditionalProfiles()throws Throwable{

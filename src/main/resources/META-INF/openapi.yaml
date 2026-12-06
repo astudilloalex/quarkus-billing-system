@@ -241,7 +241,7 @@ paths:
   /api/v1/withholding-certificates:
     post:
       summary: Accept a withholding certificate grouped by supporting document
-      description: Writer or admin. Ordinary resident/permanent-establishment payments (01), documented fixed VAT withholdings, original source VAT groups. Foreign identification (08) requires subject type 01 or 02; nonresident payment and other unsupported conditional profiles are rejected explicitly.
+      description: Accepts dated VAT, income and ISD withholdings. Each family uses its own base. Income uses the earlier of payment and credit, and ISD uses the transfer date. See docs/withholding-certificates.md for supported profiles.
       security: [{bearerAuth: []}]
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
@@ -805,6 +805,7 @@ components:
         headOfficeAddress: {type: string, minLength: 1, description: Head office address (reference direccionMatriz).}
         accountingRequired: {type: boolean, default: false, description: Accounting obligation (reference obligadoContabilidad).}
         specialTaxpayerNumber: {type: [string, 'null'], maxLength: 20, description: Special taxpayer number (reference contribuyenteEspecial).}
+        isdWithholdingAgent: {type: boolean, description: Issuer is legally entitled to withhold ISD on third-party transfers.}
         withholdingAgentCode: {type: [string, 'null'], maxLength: 5, description: Withholding agent code (reference agenteRetencion).}
         rimpeTaxpayer: {type: boolean, default: false, description: RIMPE flag (reference contribuyenteRimpe).}
         environment: {type: string, enum: [TEST, PRODUCTION], default: TEST, description: SRI environment (reference ambiente); TEST maps to 1 and PRODUCTION to 2.}
@@ -817,6 +818,7 @@ components:
         headOfficeAddress: {type: string, minLength: 1, description: Head office address (reference direccionMatriz).}
         accountingRequired: {type: boolean, default: false, description: Accounting obligation (reference obligadoContabilidad).}
         specialTaxpayerNumber: {type: [string, 'null'], maxLength: 20, description: Special taxpayer number (reference contribuyenteEspecial).}
+        isdWithholdingAgent: {type: boolean, description: Issuer is legally entitled to withhold ISD on third-party transfers.}
         withholdingAgentCode: {type: [string, 'null'], maxLength: 5, description: Withholding agent code (reference agenteRetencion).}
         rimpeTaxpayer: {type: boolean, default: false, description: RIMPE flag (reference contribuyenteRimpe).}
         environment: {type: string, enum: [TEST, PRODUCTION], default: TEST, description: SRI environment (reference ambiente); TEST maps to 1 and PRODUCTION to 2.}
@@ -1035,6 +1037,7 @@ components:
         address: {type: string, minLength: 1, maxLength: 300}
         email: {type: string, minLength: 1, maxLength: 254}
         phone: {type: string, minLength: 1, maxLength: 30}
+        incomeRecipientKind: {type: string, enum: [INDIVIDUAL, ENTITY, TRUST]}
         subjectTypeCode: {type: string, enum: ['01', '02'], description: Required only for foreign identification 08; 01 natural person or 02 entity.}
       if:
         properties:
@@ -1048,25 +1051,71 @@ components:
       additionalProperties: false
       required: [taxTypeCode, withholdingCode, taxableBase, rate, amount]
       properties:
-        taxTypeCode: {type: string, enum: ['2'], description: Fixed VAT withholding profile.}
+        taxTypeCode: {type: string, enum: ['1', '2', '6'], description: Income (1) / VAT (2) / ISD (6).}
         withholdingCode: {type: string, pattern: '^[0-9A-Z]{1,5}$'}
-        taxableBase: {type: number, minimum: 0, multipleOf: 0.01, description: Portion of original VAT subject to this withholding.}
+        taxableBase: {type: number, minimum: 0, multipleOf: 0.01, description: Income subject to withholding (1) / source VAT (2) / taxable outflow (6).}
         rate: {type: number, minimum: 0, multipleOf: 0.01}
         amount: {type: number, minimum: 0, multipleOf: 0.01}
+        transportScenario: {type: string, enum: [ORDINARY_TRANSPORT, CUSTOMER_MEMBER_VEHICLE, CUSTOMER_OPERATOR_VEHICLE, OPERATOR_PAYS_MEMBER, TRANSITION_CUSTOMER_MEMBER, TRANSITION_OPERATOR_PAYS_MEMBER]}
+        ownershipDisclosureFailure: {type: boolean}
+        dividend:
+          type: object
+          additionalProperties: false
+          required: [corporateIncomeTax, profitYear]
+          properties:
+            corporateIncomeTax: {type: number, minimum: 0, multipleOf: 0.01}
+            profitYear: {type: string, pattern: '^(19|20)[0-9]{2}$'}
+        banana:
+          type: object
+          additionalProperties: false
+          required: [boxes, unitPrice, minimumUnitPrice, certificate, validFrom, validUntil]
+          properties:
+            boxes: {type: integer, minimum: 1, maximum: 9999999}
+            unitPrice: {type: number, exclusiveMinimum: 0, multipleOf: 0.01}
+            minimumUnitPrice: {type: number, exclusiveMinimum: 0, multipleOf: 0.01}
+            certificate: {type: string, maxLength: 100}
+            validFrom: {type: string, format: date}
+            validUntil: {type: string, format: date}
+        outflow:
+          type: object
+          additionalProperties: false
+          required: [operation, grossAmount, exemptAmount, orderingPartyIdentification, reference]
+          properties:
+            operation: {type: string, enum: [GENERAL_TRANSFER, PRODUCTIVE_IMPORT]}
+            grossAmount: {type: number, exclusiveMinimum: 0, multipleOf: 0.01}
+            exemptAmount: {type: number, minimum: 0, multipleOf: 0.01}
+            orderingPartyIdentification: {type: string, maxLength: 20}
+            reference: {type: string, maxLength: 100}
+            tariffSubheading: {type: string, pattern: '^[0-9]{10}$'}
     WithholdingSupport:
       type: object
       additionalProperties: false
       required: [supportCode, typeCode, number, issueDate, subtotal, total, paymentLocationCode, paymentMethodCode, taxes, withholdings]
       properties:
-        supportCode: {type: string, enum: ['01', '02', '03', '04', '06', '07'], description: ATS table 5 support classification; distinct from typeCode.}
-        typeCode: {type: string, enum: ['01', '03'], description: Ordinary invoice or purchase settlement reference.}
+        supportCode: {type: string, enum: ['01', '02', '03', '04', '06', '07', '10', '14'], description: ATS table 5 support classification; distinct from typeCode.}
+        typeCode: {type: string, enum: ['01', '03', '15', '19'], description: Invoice / purchase settlement / foreign source / dividend support.}
         number: {type: string, pattern: '^[0-9]{3}-[0-9]{3}-[0-9]{9}$'}
         issueDate: {type: string, format: date}
         accountingDate: {type: string, format: date}
+        paymentDate: {type: string, format: date}
+        creditDate: {type: string, format: date}
         authorizationNumber: {type: string, pattern: '^([0-9]{10}|[0-9]{37}|[0-9]{49})$'}
         subtotal: {type: number, minimum: 0, multipleOf: 0.01}
         total: {type: number, minimum: 0, multipleOf: 0.01}
-        paymentLocationCode: {type: string, enum: ['01'], description: Resident/permanent establishment supported; nonresident conditional profile excluded.}
+        paymentLocationCode: {type: string, enum: ['01', '02'], description: Domestic or foreign payment.}
+        foreignPayment:
+          type: object
+          additionalProperties: false
+          required: [regimeCode, countryCode, treatyApplies, preferentialRegime]
+          properties:
+            regimeCode: {type: string, enum: ['01', '02', '03']}
+            countryCode: {type: string, pattern: '^[0-9]{3,4}$'}
+            treatyApplies: {type: boolean}
+            subjectToIncomeWithholding: {type: boolean}
+            preferentialRegime: {type: boolean, description: Payment to a tax haven or preferential jurisdiction.}
+            residenceCertificate: {type: string, maxLength: 100}
+            beneficialOwner: {type: boolean}
+            isdApplies: {type: boolean}
         paymentMethodCode: {type: string, pattern: '^[0-9]{2}$'}
         taxes:
           type: array

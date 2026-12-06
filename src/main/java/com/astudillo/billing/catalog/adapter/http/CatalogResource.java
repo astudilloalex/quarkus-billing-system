@@ -53,7 +53,7 @@ public class CatalogResource {
             content = @Content(schema = @Schema(ref = "#/components/schemas/CatalogPage")))
     public Uni<KeysetPage<EntryView>> list(@PathParam("catalog")
             @Parameter(schema = @Schema(enumeration = {"tax-rates", "withholding-codes", "payment-methods",
-                    "identification-types", "supporting-document-types", "transfer-reasons"})) String name,
+                    "identification-types", "supporting-document-types", "transfer-reasons", "foreign-payment-countries", "isd-import-subheadings"})) String name,
             @QueryParam("effectiveOn") @Parameter(schema = @Schema(type = SchemaType.STRING, format = "date")) String rawDate,
             @QueryParam("cursor") @Parameter(schema = @Schema(type = SchemaType.STRING, format = "uuid")) String cursor,
             @QueryParam("limit") @DefaultValue("20") @Parameter(schema = @Schema(type = SchemaType.INTEGER,

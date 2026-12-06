@@ -64,7 +64,7 @@ are strings and retain leading zeros.
 | /invoices | [invoice-mixed.json](fixtures/invoice-mixed.json) | factura / 1.1.0 | subtotal 34.00, total 35.50, two payment allocations |
 | /credit-notes | [credit-note-zero.json](fixtures/credit-note-zero.json) | notaCredito / 1.1.0 | original 001-002-000000123, modification 19.00 |
 | /debit-notes | [debit-note-zero.json](fixtures/debit-note-zero.json) | notaDebito / 1.0.0 | two ordered charges 10.10 and 2.20; total 12.30 |
-| /withholding-certificates | [withholding-domestic.json](fixtures/withholding-domestic.json) | comprobanteRetencion / 2.0.0 ATS | two sources 115.00 and 57.50, 15.60 retained |
+| /withholding-certificates | [VAT](fixtures/withholding-domestic.json), [income + VAT](fixtures/withholding-income.json), [ISD](fixtures/withholding-isd.json) | comprobanteRetencion / 2.0.0 ATS | two sources 115.00 and 57.50, 15.60 retained |
 | /dispatch-guides | [dispatch-guide.json](fixtures/dispatch-guide.json) | guiaRemision / 1.1.0 | two destinations, quantities 2.5 and 3.125, no total |
 
 Mapping details: [invoice](invoices.md), [credit](credit-notes.md),

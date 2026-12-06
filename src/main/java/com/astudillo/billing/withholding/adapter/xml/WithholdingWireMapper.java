@@ -35,17 +35,35 @@ public class WithholdingWireMapper implements FiscalWireMapper {
         data.optionalText("accountingDate").ifPresent(value->fields.add(date("fechaRegistroContable",data.date("accountingDate"))));
         optional(fields,data,"authorizationNumber","numAutDocSustento");
         fields.add(text("pagoLocExt",data.text("paymentLocationCode")));
+        data.optionalObject("foreignPayment").ifPresent(payment -> {
+            fields.add(text("tipoRegi",payment.text("regimeCode")));
+            fields.add(text("paisEfecPago",payment.text("countryCode")));
+            fields.add(text("aplicConvDobTrib",yesNo(payment.bool("treatyApplies"))));
+            if (!payment.bool("treatyApplies"))
+                fields.add(text("pagExtSujRetNorLeg",yesNo(payment.bool("subjectToIncomeWithholding"))));
+            fields.add(text("pagoRegFis",yesNo(payment.bool("preferentialRegime"))));
+        });
         fields.add(decimal("totalSinImpuestos",data.decimal("subtotal"),2));
         fields.add(decimal("importeTotal",data.decimal("total"),2));
         fields.add(group("impuestosDocSustento",data.rows("taxes").stream().map(row->group("impuestoDocSustento",
                 text("codImpuestoDocSustento",row.text("taxCode")),text("codigoPorcentaje",row.text("rateCode")),
                 decimal("baseImponible",row.decimal("taxableBase"),2),decimal("tarifa",row.decimal("rate"),2),
                 decimal("valorImpuesto",row.decimal("amount"),2))).toList()));
-        fields.add(group("retenciones",data.rows("withholdings").stream().map(row->group("retencion",
-                text("codigo",row.text("taxTypeCode")),text("codigoRetencion",row.text("withholdingCode")),
-                decimal("baseImponible",row.decimal("taxableBase"),2),decimal("porcentajeRetener",row.decimal("rate"),2),
-                decimal("valorRetenido",row.decimal("amount"),2))).toList()));
+        fields.add(group("retenciones",data.rows("withholdings").stream().map(WithholdingWireMapper::withholding).toList()));
         fields.add(group("pagos",group("pago",text("formaPago",data.text("paymentMethodCode")),decimal("total",data.decimal("total"),2))));
         return group("docSustento",fields);
+    }
+
+    private static String yesNo(boolean value) { return value ? "SI" : "NO"; }
+
+    private static WireElement withholding(SnapshotValues row) {
+        var fields = new ArrayList<>(List.of(text("codigo",row.text("taxTypeCode")),
+                text("codigoRetencion",row.text("withholdingCode")),decimal("baseImponible",row.decimal("taxableBase"),2),
+                decimal("porcentajeRetener",row.decimal("rate"),2),decimal("valorRetenido",row.decimal("amount"),2)));
+        row.optionalObject("dividend").ifPresent(d -> fields.add(group("dividendos",date("fechaPagoDiv",d.date("paymentDate")),
+                decimal("imRentaSoc",d.decimal("corporateIncomeTax"),2),text("ejerFisUtDiv",d.text("profitYear")))));
+        row.optionalObject("banana").ifPresent(b -> fields.add(group("compraCajBanano",text("numCajBan",b.text("boxes")),
+                decimal("precCajBan",b.decimal("unitPrice"),2))));
+        return group("retencion",fields);
     }
 }

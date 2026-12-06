@@ -99,6 +99,30 @@ class CatalogResourceTest {
     }
 
     @Test
+    void incomeAndImportDatesFollowEachPublishedRevision() throws Throwable {
+        var income=CatalogKind.WITHHOLDING_CODES;
+        checkRate(income,"1","307","2026-02-28","2");
+        checkRate(income,"1","307","2026-03-01","3");
+        checkRate(income,"1","336","2026-01-01","0.2");
+        var imports=CatalogKind.ISD_IMPORT_SUBHEADINGS;
+        checkRate(imports,"6","2520200000","2026-05-31","2.5");
+        checkRate(imports,"6","1507100000","2026-06-01","2.5");
+        checkRate(imports,"6","0303420000","2026-08-01","2.5");
+        checkRate(imports,"6","9602001000","2026-08-01","0");
+        checkRate(imports,"6","0105110010","2026-12-31","2.5");
+        for (var pair:List.of(List.of("2520200000","2026-06-01"),List.of("0303420000","2026-07-31"),
+                List.of("0105110010","2026-01-31"),List.of("0105110010","2027-01-01"))) {
+            assertThrows(UseCaseFailure.class,()->VertxContextSupport.subscribeAndAwait(()->catalog.requireFiscal(
+                    imports,"6",pair.get(0),LocalDate.parse(pair.get(1)),"subheading")));
+        }
+    }
+
+    private void checkRate(CatalogKind catalogKind,String family,String code,String date,String rate) throws Throwable {
+        var entry=VertxContextSupport.subscribeAndAwait(()->catalog.requireFiscal(catalogKind,family,code,LocalDate.parse(date),"code"));
+        assertEquals(0,entry.percentage().compareTo(new BigDecimal(rate)));
+    }
+
+    @Test
     void mainlandClockAndOldPaymentMethod() throws Throwable {
         var fixed=new CatalogService(repository,Clock.fixed(Instant.parse("2026-12-01T01:30:00Z"),ZoneOffset.UTC));
         assertEquals(LocalDate.parse("2026-11-30"),fixed.today());
