@@ -3,6 +3,7 @@ package com.astudillo.billing.document.adapter.persistence;
 import com.astudillo.billing.document.application.DocumentRepository;
 import com.astudillo.billing.document.application.DocumentSearch;
 import com.astudillo.billing.document.domain.*;
+import com.astudillo.billing.event.application.DocumentEventRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.hibernate.reactive.panache.*;
 import io.smallrye.mutiny.Uni;
@@ -15,17 +16,19 @@ public class PanacheDocumentRepository implements PanacheRepositoryBase<Document
     private final TransitionRows events;
     private final DocumentCounterpartyRows counterparties;
     private final ObjectMapper mapper;
-    public PanacheDocumentRepository(TransitionRows events,DocumentCounterpartyRows counterparties,ObjectMapper mapper) {
-        this.events=events;this.counterparties=counterparties;this.mapper=mapper;
+    private final DocumentEventRepository publisher;
+    public PanacheDocumentRepository(TransitionRows events,DocumentCounterpartyRows counterparties,ObjectMapper mapper,DocumentEventRepository publisher) {
+        this.events=events;this.counterparties=counterparties;this.mapper=mapper;this.publisher=publisher;
     }
 
     @Override
     public Uni<FiscalDocument> insert(FiscalDocument d,String actor,String source) {
         if(d.state()!=DocumentState.QUEUED || d.version()!=0)
             return Uni.createFrom().failure(new IllegalArgumentException("Only newly accepted documents may be inserted."));
+        var transition=DocumentTransition.accepted(d,actor,source);
         return Panache.withTransaction(() -> persistAndFlush(new DocumentEntity(d,mapper))
-            .chain(() -> events.persist(new TransitionEntity(DocumentTransition.accepted(d,actor,source),mapper)))
-            .chain(()->indexCounterparties(d)).replaceWith(d));
+            .chain(() -> events.persistAndFlush(new TransitionEntity(transition,mapper)))
+            .chain(()->indexCounterparties(d)).chain(()->publisher.append(d,transition)).replaceWith(d));
     }
 
     private Uni<Void> indexCounterparties(FiscalDocument document){
@@ -112,8 +115,9 @@ public class PanacheDocumentRepository implements PanacheRepositoryBase<Document
                     return Uni.createFrom().item(new TransitionResult(Outcome.INVALID,before));
                 var updated=decision.document();
                 row.apply(updated,mapper);
-                return events.persist(new TransitionEntity(DocumentTransition.changed(before,updated,command),mapper))
-                    .replaceWith(new TransitionResult(Outcome.APPLIED,updated));
+                var transition=DocumentTransition.changed(before,updated,command);
+                return events.persistAndFlush(new TransitionEntity(transition,mapper))
+                    .chain(()->publisher.append(updated,transition)).replaceWith(new TransitionResult(Outcome.APPLIED,updated));
             }));
     }
 

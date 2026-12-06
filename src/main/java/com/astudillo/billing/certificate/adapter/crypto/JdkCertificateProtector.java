@@ -3,34 +3,23 @@ package com.astudillo.billing.certificate.adapter.crypto;
 import com.astudillo.billing.certificate.application.*;
 import com.astudillo.billing.certificate.domain.*;
 import com.astudillo.billing.shared.application.UseCaseFailure;
+import com.astudillo.billing.shared.adapter.crypto.ApplicationEncryption;
 import io.quarkus.vertx.VertxContextSupport;
 import io.smallrye.mutiny.Uni;
 import jakarta.enterprise.context.ApplicationScoped;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
-import javax.crypto.Cipher;
-import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
 import java.io.*;
-import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
-import java.security.GeneralSecurityException;
 import java.time.Clock;
 import java.util.*;
 
 @ApplicationScoped
 public class JdkCertificateProtector implements CertificateProtector {
-    private final SecretKeySpec key;
+    private final ApplicationEncryption encryption;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
 
-    public JdkCertificateProtector(@ConfigProperty(name = "billing.certificate.encryption-key") String encoded, Clock clock) {
-        byte[] raw;
-        try { raw = Base64.getDecoder().decode(encoded); }
-        catch (IllegalArgumentException e) { throw new IllegalStateException("Certificate encryption key must be Base64-encoded 32 bytes."); }
-        try {
-            if (raw.length != 32) throw new IllegalStateException("Certificate encryption key must contain 32 bytes.");
-            key = new SecretKeySpec(raw,"AES");
-        } finally { Arrays.fill(raw,(byte)0); }
+    public JdkCertificateProtector(ApplicationEncryption encryption,Clock clock) {
+        this.encryption=encryption;
         this.clock=clock;
     }
 
@@ -50,8 +39,7 @@ public class JdkCertificateProtector implements CertificateProtector {
                 buffer.putInt(password.length);
                 for(char c:password) buffer.putChar(c);
                 buffer.put(archive);
-                Cipher cipher=cipher(Cipher.ENCRYPT_MODE,nonce,tenant,issuer,version);
-                return new ProtectedCertificate(tenant,meta,nonce,cipher.doFinal(clear));
+                return new ProtectedCertificate(tenant,meta,nonce,encryption.encrypt(nonce,scope(tenant,issuer,version),clear));
             } finally { Arrays.fill(clear,(byte)0); }
         });
     }
@@ -63,8 +51,7 @@ public class JdkCertificateProtector implements CertificateProtector {
             char[] password = null;
             try {
                 var meta=stored.metadata();
-                clear=cipher(Cipher.DECRYPT_MODE,stored.nonce(),stored.tenantId(),meta.issuerId(),meta.id())
-                        .doFinal(stored.ciphertext());
+                clear=encryption.decrypt(stored.nonce(),scope(stored.tenantId(),meta.issuerId(),meta.id()),stored.ciphertext());
                 var buffer=java.nio.ByteBuffer.wrap(clear);
                 int length=buffer.getInt();
                 if(length<0 || length>4096 || length>buffer.remaining()/2) throw new IllegalArgumentException();
@@ -86,10 +73,7 @@ public class JdkCertificateProtector implements CertificateProtector {
         });
     }
 
-    private Cipher cipher(int mode,byte[] nonce,UUID tenant,UUID issuer,UUID version) throws GeneralSecurityException {
-        Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(mode,key,new GCMParameterSpec(128,nonce));
-        cipher.updateAAD(("billing-pkcs12-v1/"+tenant+"/"+issuer+"/"+version).getBytes(StandardCharsets.US_ASCII));
-        return cipher;
+    private static String scope(UUID tenant,UUID issuer,UUID version){
+        return "billing-pkcs12-v1/"+tenant+"/"+issuer+"/"+version;
     }
 }
