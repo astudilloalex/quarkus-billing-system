@@ -106,7 +106,7 @@ class IssuanceWorkflowTest {
 
     @BeforeEach void setup()throws Throwable {
         tenant=UUID.randomUUID();other=UUID.randomUUID();issuer=UUID.randomUUID();point=UUID.randomUUID();
-        taxId="01"+String.format(Locale.ROOT,"%011d",new SecureRandom().nextLong(100_000_000_000L));
+        taxId="01"+String.format(Locale.ROOT,"%08d",new SecureRandom().nextLong(100_000_000L))+"001";
         caller=new CallerContext(tenant,"fixture-writer",Set.of("billing-writer"));
         var now=Instant.now().truncatedTo(ChronoUnit.MICROS);
         VertxContextSupport.subscribeAndAwait(()->tenants.addTenant(new Tenant(tenant,"Synthetic issuance",true)));
@@ -219,6 +219,34 @@ class IssuanceWorkflowTest {
         var accepted=accept(command("12.50"),key,validator());
         assertEquals("000000001",accepted.identity().sequence());
         run();
+    }
+
+    @Test void incompatibleFiscalIssuerRucIsRejectedBeforeNumberOrEnqueue()throws Throwable {
+        UUID badIssuer=UUID.randomUUID(),badEstablishment=UUID.randomUUID(),badPoint=UUID.randomUUID();
+        var now=Instant.now().truncatedTo(ChronoUnit.MICROS);
+        // Master identity accepts a 13-digit configured value; the selected
+        // fiscal schema separately requires the issuer's final 001.
+        VertxContextSupport.subscribeAndAwait(()->issuers.insert(new Issuer(badIssuer,tenant,"0100000000002","Synthetic incompatible issuer",
+                null,"Cuenca",true,null,null,false,SriEnvironment.TEST,RecordStatus.ACTIVE,now,now)));
+        VertxContextSupport.subscribeAndAwait(()->locations.insertEstablishment(new Establishment(badEstablishment,tenant,badIssuer,
+                "010","Fixture address",RecordStatus.ACTIVE,now,now)));
+        VertxContextSupport.subscribeAndAwait(()->locations.insertPoint(new EmissionPoint(badPoint,tenant,badEstablishment,"001",null,
+                RecordStatus.ACTIVE,now,now)));
+        byte[] material=Files.readAllBytes(archive);char[] password=PASSWORD.toCharArray();
+        try{VertxContextSupport.subscribeAndAwait(()->protector.protect(tenant,badIssuer,UUID.randomUUID(),material,password)
+                .chain(certificates::replace));}
+        finally{Arrays.fill(material,(byte)0);Arrays.fill(password,'\0');}
+        var command=new IssuanceCommand(badIssuer,badPoint,DocumentType.INVOICE,LocalDate.of(2025,2,7),Map.of("amount",new BigDecimal("12.50")));
+        String key="bad-issuer-"+UUID.randomUUID();
+        var failure=assertThrows(UseCaseFailure.class,()->VertxContextSupport.subscribeAndAwait(()->
+                service.accept(caller,command,key,validator(),Duration.ZERO)));
+        assertEquals("FISCAL_VALIDATION_FAILED",failure.code());
+        assertEquals("issuerId",failure.errors().getFirst().field());
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->issuance.findKey(tenant,badIssuer,DocumentType.INVOICE,
+                CommandFingerprint.keyDigest(key))).isEmpty());
+        var site=VertxContextSupport.subscribeAndAwait(()->locations.resolvePoint(tenant,badPoint)).orElseThrow();
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->sequences.read(FiscalSeries.from(site,DocumentType.INVOICE,SriEnvironment.TEST))));
+        assertEquals(0,countTenantDocuments());assertEquals(0,countTenantJobs());assertEquals(0,sri.receptions.get());
     }
 
     @Test void processLossAfterUncertainReceptionDoesNotTransmitAgain()throws Throwable {
