@@ -5,6 +5,7 @@ import com.astudillo.billing.artifact.domain.*;
 import com.astudillo.billing.certificate.application.*;
 import com.astudillo.billing.document.application.DocumentRepository;
 import com.astudillo.billing.document.application.DocumentSearch;
+import com.astudillo.billing.document.application.CancellationService;
 import com.astudillo.billing.document.domain.*;
 import com.astudillo.billing.issuance.adapter.http.FixtureIssuanceResource;
 import com.astudillo.billing.issuance.domain.*;
@@ -87,6 +88,7 @@ class IssuanceWorkflowTest {
     @Inject SequenceRepository sequences;
     @Inject AccessKeyGenerator keys;
     @Inject DocumentRepository documents;
+    @Inject CancellationService cancellation;
     @Inject IssuanceRepository issuance;
     @Inject JobRepository jobs;
     @Inject ArtifactRepository artifacts;
@@ -223,6 +225,8 @@ class IssuanceWorkflowTest {
             }
             @Override public Uni<List<BillingJob>> claimDue(Set<JobKind> k,Instant n,Duration l,int b){throw new UnsupportedOperationException();}
             @Override public Uni<Optional<BillingJob>> findJob(UUID t,UUID id){throw new UnsupportedOperationException();}
+            @Override public Uni<Optional<BillingJob>> lockIssuanceJob(UUID t,UUID id){throw new UnsupportedOperationException();}
+            @Override public Uni<Boolean> cancelUnclaimed(BillingJob j){throw new UnsupportedOperationException();}
             @Override public Uni<Boolean> isCurrentClaim(BillingJob j,Instant n){throw new UnsupportedOperationException();}
             @Override public Uni<Boolean> lockCurrentClaim(BillingJob j,Instant n){throw new UnsupportedOperationException();}
             @Override public Uni<Boolean> lockOwnedClaim(BillingJob j){throw new UnsupportedOperationException();}
@@ -1155,6 +1159,140 @@ class IssuanceWorkflowTest {
                 .then().statusCode(200).body("items.size()",equalTo(0));
         assertEquals(receptions,sri.receptions.get());assertEquals(lookups,sri.lookups.get());
         assertEquals(1,countJobs(accepted.identity().id(),ISSUANCE));assertEquals(1,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
+    }
+
+    @Test void localCancellationRetiresQueuedWorkAndReplaysOriginalHistoryAndNumber()throws Throwable{
+        String writer=OidcTokens.token(tenant,"billing-writer","valid"),admin=OidcTokens.token(tenant,"billing-admin","valid");
+        var body=invoiceFixture("invoice-zero.json");String key="cancel-"+UUID.randomUUID();
+        var accepted=postInvoice(writer,key,body);String route="/api/v1/documents/"+accepted.identity().id()+"/cancel";
+        String reason="Duplicate entry discovered before submission";
+        given().auth().oauth2(writer).contentType("application/json").body("{").post(route).then().statusCode(400);
+        given().auth().oauth2(writer).contentType("application/json").body(Map.of("reason"," ")).post(route)
+                .then().statusCode(422).body("errors[0].field",equalTo("reason"));
+        given().auth().oauth2(writer).contentType("application/json").body(Map.of("reason","x".repeat(251))).post(route)
+                .then().statusCode(422);
+        given().auth().oauth2(OidcTokens.token(tenant,"billing-reader","valid")).contentType("application/json")
+                .body(Map.of("reason",reason)).post(route).then().statusCode(403);
+        given().auth().oauth2(OidcTokens.token(other,"billing-writer","valid")).contentType("application/json")
+                .body(Map.of("reason",reason)).post(route).then().statusCode(404);
+        given().auth().oauth2(writer).contentType("application/json").body(Map.of("reason",reason))
+                .post("/api/v1/documents/"+UUID.randomUUID()+"/cancel").then().statusCode(404);
+        assertEquals(QUEUED,document(accepted).state());assertEquals(JobStatus.QUEUED,issuanceJob(accepted).status());
+        // Existing local bytes, if any, are immutable and retained on cancellation.
+        byte[] prior="<synthetic>existing unsigned bytes</synthetic>".getBytes(StandardCharsets.UTF_8);
+        VertxContextSupport.subscribeAndAwait(()->artifacts.storeOnce(tenant,accepted.identity().id(),UNSIGNED_XML,prior));
+        var first=given().auth().oauth2(writer).contentType("application/json").body(Map.of("reason","  "+reason+"  "))
+                .post(route).then().statusCode(200).body("id",equalTo(accepted.identity().id().toString()),"status",equalTo("CANCELLED"))
+                .extract().jsonPath();
+        Instant at=Instant.parse(first.getString("cancelledAt"));
+        given().auth().oauth2(admin).contentType("application/json").body(Map.of("reason","Different request reason"))
+                .post(route).then().statusCode(200).body("cancelledAt",equalTo(first.getString("cancelledAt")));
+        var replay=VertxContextSupport.subscribeAndAwait(()->cancellation.cancel(
+                new CallerContext(tenant,"second-actor",Set.of("billing-admin")),accepted.identity().id(),"Different actor"));
+        assertEquals(at,replay.cancelledAt());
+        var history=VertxContextSupport.subscribeAndAwait(()->documents.history(tenant,accepted.identity().id()));
+        assertEquals(2,history.size());assertEquals(CANCELLED,history.getLast().current());assertEquals("local-fixture-user",history.getLast().actor());
+        assertEquals(reason,history.getLast().localReason());assertEquals("local-cancellation",history.getLast().source());assertEquals(at,history.getLast().occurredAt());
+        given().auth().oauth2(writer).get("/api/v1/documents/"+accepted.identity().id()).then().statusCode(200)
+                .body("status",equalTo("CANCELLED"),"cancellation.reason",equalTo(reason),"cancellation.actor",equalTo("local-fixture-user"),
+                        "cancellation.cancelledAt",equalTo(first.getString("cancelledAt")));
+        var job=issuanceJob(accepted);assertEquals(JobStatus.CANCELLED,job.status());assertEquals(0,job.attemptCount());assertNull(job.claimToken());
+        assertFalse(metadata(accepted).receptionMayHaveStarted());assertArrayEquals(prior,artifact(accepted,UNSIGNED_XML));
+        run();assertEquals(0,sri.receptions.get());assertEquals(0,sri.lookups.get());
+        var same=postInvoice(writer,key,body);assertEquals(accepted.identity().id(),same.identity().id());assertEquals(CANCELLED,same.state());
+        assertEquals(accepted.identity().accessKey(),same.identity().accessKey());assertEquals(1,countJobs(accepted.identity().id(),ISSUANCE));
+        var second=postInvoice(writer,"new-after-cancel-"+UUID.randomUUID(),body);
+        assertEquals("000000002",second.identity().sequence());assertNotEquals(accepted.identity().accessKey(),second.identity().accessKey());
+        VertxContextSupport.subscribeAndAwait(()->cancellation.cancel(caller,second.identity().id(),"Dispose local fixture"));
+        run();assertEquals(0,sri.receptions.get());assertEquals(2,countTenantDocuments());
+    }
+
+    @Test void controlledCancellationAndClaimTransactionsHaveExactlyOneWinner()throws Throwable{
+        String writer=OidcTokens.token(tenant,"billing-writer","valid");var body=invoiceFixture("invoice-zero.json");
+        var first=postInvoice(writer,"cancel-wins-"+UUID.randomUUID(),body);
+        var cancelledReady=new CountDownLatch(1);var releaseCancel=new CompletableFuture<Void>();
+        try(var executor=Executors.newFixedThreadPool(2)){
+            var cancelling=executor.submit(()->awaitOnThread(()->tx.inTransaction(()->cancellation.cancel(caller,first.identity().id(),"Cancellation wins")
+                    .chain(result->holdOnContext(result,cancelledReady,releaseCancel)))));
+            try{
+                assertTrue(cancelledReady.await(10,TimeUnit.SECONDS));
+                // Cancellation has updated job and document but is holding the
+                // transaction open. SKIP LOCKED cannot claim the still-visible old queue row.
+                var claimed=VertxContextSupport.subscribeAndAwait(()->jobs.claimDue(Set.of(ISSUANCE),clock.instant(),LEASE,100));
+                assertTrue(claimed.stream().noneMatch(job->job.documentId().equals(first.identity().id())));
+                assertTrue(claimed.isEmpty());
+            }finally{releaseCancel.complete(null);}
+            assertEquals(CANCELLED,cancelling.get(15,TimeUnit.SECONDS).status());
+        }
+        assertEquals(JobStatus.CANCELLED,issuanceJob(first).status());assertEquals(CANCELLED,document(first).state());
+        assertEquals(0,sri.receptions.get());
+
+        var second=postInvoice(writer,"claim-wins-"+UUID.randomUUID(),body);
+        var claimReady=new CountDownLatch(1);var releaseClaim=new CompletableFuture<Void>();
+        try(var executor=Executors.newFixedThreadPool(2)){
+            var claiming=executor.submit(()->awaitOnThread(()->tx.inTransaction(()->jobs.claimDue(Set.of(ISSUANCE),clock.instant(),LEASE,1)
+                    .chain(claimed->holdOnContext(claimed,claimReady,releaseClaim)))));
+            java.util.concurrent.Future<io.restassured.response.Response> losing=null;
+            try{
+                assertTrue(claimReady.await(10,TimeUnit.SECONDS));
+                var requestStarted=new CountDownLatch(1);
+                losing=executor.submit(()->{requestStarted.countDown();return given().auth().oauth2(writer).contentType("application/json")
+                        .body(Map.of("reason","Late cancellation")).post("/api/v1/documents/"+second.identity().id()+"/cancel");});
+                assertTrue(requestStarted.await(5,TimeUnit.SECONDS));
+                final var waiting=losing;
+                assertThrows(TimeoutException.class,()->waiting.get(250,TimeUnit.MILLISECONDS));
+            }finally{releaseClaim.complete(null);}
+            var claim=claiming.get(15,TimeUnit.SECONDS).getFirst();assertEquals(second.identity().id(),claim.documentId());
+            losing.get(15,TimeUnit.SECONDS).then().statusCode(409).body("code",equalTo("DOCUMENT_NOT_CANCELLABLE"));
+            assertEquals(PROCESSING,document(second).state());assertEquals(JobStatus.CLAIMED,issuanceJob(second).status());
+            assertInstanceOf(JobHandler.Completed.class,VertxContextSupport.subscribeAndAwait(()->worker.handle(claim)));
+            assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.complete(claim,clock.instant())));
+        }
+        assertEquals(RECEIVED,document(second).state());assertEquals(1,sri.receptions.get());
+        assertEquals(0,VertxContextSupport.subscribeAndAwait(()->documents.history(tenant,second.identity().id()))
+                .stream().filter(event->event.current()==CANCELLED).count());
+    }
+
+    @Test void localCancellationCannotRewriteReceivedAuthorizedRejectedOrUncertainReview()throws Throwable{
+        String writer=OidcTokens.token(tenant,"billing-writer","valid");
+        var received=receivedDocument();assertNotCancellable(writer,received);
+        String record=authorizationRecord("AUTORIZADO",received,artifact(received,SIGNED_XML));
+        sri.lookupResponse.set(queried->authorizationReply(queried,record));runLookup(received,DEFAULT_LOOKUP,5);
+        assertEquals(AUTHORIZED,document(received).state());assertNotCancellable(writer,received);
+        byte[] wrapper=artifact(received,AUTHORIZED_XML);
+
+        sri.mode.set(LoopbackSri.Mode.RETURNED);
+        var rejected=acceptNew();run();assertEquals(REJECTED,document(rejected).state());assertNotCancellable(writer,rejected);
+        var diagnostics=document(rejected).sriMessages();
+
+        sri.mode.set(LoopbackSri.Mode.CLOSE_AFTER_REQUEST);
+        var ambiguous=acceptNew();run();assertEquals(PROCESSING,document(ambiguous).state());
+        assertTrue(metadata(ambiguous).receptionMayHaveStarted());assertNotCancellable(writer,ambiguous);
+        sri.lookupResponse.set(queried->authorizationReply(queried));
+        runLookup(ambiguous,new LookupPolicy(1,Duration.ofHours(1),Duration.ofSeconds(2),Duration.ofSeconds(2)),5);
+        assertEquals(REVIEW_REQUIRED,document(ambiguous).state());assertNotCancellable(writer,ambiguous);
+        assertEquals(1,countJobs(ambiguous.identity().id(),AUTHORIZATION_LOOKUP));
+        assertArrayEquals(wrapper,artifact(received,AUTHORIZED_XML));assertEquals(AUTHORIZED,document(received).state());
+        assertEquals(diagnostics,document(rejected).sriMessages());assertEquals(REJECTED,document(rejected).state());
+        assertEquals(REVIEW_REQUIRED,document(ambiguous).state());assertEquals(3,sri.receptions.get());assertEquals(2,sri.lookups.get());
+    }
+
+    private void assertNotCancellable(String token,FiscalDocument doc){
+        given().auth().oauth2(token).contentType("application/json").body(Map.of("reason","Too late"))
+                .post("/api/v1/documents/"+doc.identity().id()+"/cancel").then().statusCode(409).body("code",equalTo("DOCUMENT_NOT_CANCELLABLE"));
+    }
+    private static <R> Uni<R> holdOnContext(R value,CountDownLatch ready,CompletableFuture<Void> release){
+        var context=Vertx.currentContext();
+        return Uni.createFrom().emitter(emitter->{
+            ready.countDown();
+            release.whenComplete((ignored,failure)->context.runOnContext(event->{
+                if(failure==null)emitter.complete(value);else emitter.fail(failure);
+            }));
+        });
+    }
+    private static <R> R awaitOnThread(java.util.function.Supplier<Uni<R>> operation)throws Exception{
+        try{return VertxContextSupport.subscribeAndAwait(operation);}
+        catch(Throwable failure){throw failure instanceof Exception exception?exception:new RuntimeException(failure);}
     }
 
     private ObjectNode invoiceFixture(String name)throws IOException{

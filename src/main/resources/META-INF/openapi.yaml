@@ -421,6 +421,29 @@ paths:
                 instance: /api/v1/documents/00000000-0000-4000-8000-000000000010/artifacts/ride-pdf
                 code: NOT_FOUND
                 errors: []
+  /api/v1/documents/{id}/cancel:
+    post:
+      summary: Cancel an unclaimed queued document locally
+      description: Writer or admin. Competes with worker claim; only a never-claimed QUEUED issuance without a transmission marker can be cancelled. Preserves fiscal number, artifacts, idempotency and original local history. This is not SRI annulment or revocation.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CancellationRequest'}
+            example: {reason: Duplicate entry discovered before submission}
+      responses:
+        '200':
+          description: Local cancellation or replay of the original cancellation.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CancellationResult'}}
+        '400': {description: Lexically malformed request.}
+        '403': {description: Writer or admin permission required.}
+        '404': {description: Missing or foreign document.}
+        '409': {description: DOCUMENT_NOT_CANCELLABLE; worker claim or fiscal state already won.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
 components:
   securitySchemes:
     bearerAuth:
@@ -908,7 +931,7 @@ components:
       allOf:
         - {$ref: '#/components/schemas/DocumentSummary'}
         - type: object
-          required: [schemaVersion, availableArtifacts, issuer, fiscalData, sriMessages, reviewReason]
+          required: [schemaVersion, availableArtifacts, issuer, fiscalData, sriMessages, reviewReason, cancellation]
           properties:
             schemaVersion: {type: string}
             availableArtifacts:
@@ -920,6 +943,26 @@ components:
               type: array
               items: {$ref: '#/components/schemas/SriDiagnostic'}
             reviewReason: {type: [string, 'null'], description: English local/reconciliation review reason, separate from original SRI diagnostics.}
+            cancellation:
+              type: [object, 'null']
+              description: Original local cancellation, never a statement of SRI revocation.
+              properties:
+                cancelledAt: {type: string, format: date-time}
+                reason: {type: [string, 'null']}
+                actor: {type: string}
+    CancellationRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 250, description: Trimmed local operator reason.}
+    CancellationResult:
+      type: object
+      required: [id, status, cancelledAt]
+      properties:
+        id: {type: string, format: uuid}
+        status: {type: string, enum: [CANCELLED]}
+        cancelledAt: {type: string, format: date-time}
   responses:
     ValidationFailure:
       description: A well-formed request violates field or business constraints.

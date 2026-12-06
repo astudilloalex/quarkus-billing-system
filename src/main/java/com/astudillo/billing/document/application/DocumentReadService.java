@@ -20,7 +20,7 @@ public class DocumentReadService {
         public Page{items=List.copyOf(items);}
     }
     public record Detail(DocumentSummary summary,FiscalSnapshot snapshot,List<String> availableArtifacts,
-                         String schemaVersion,List<SriMessage> sriMessages,String reviewReason){
+                         String schemaVersion,List<SriMessage> sriMessages,String reviewReason,LocalCancellation cancellation){
         public Detail{availableArtifacts=List.copyOf(availableArtifacts);sriMessages=List.copyOf(sriMessages);}
     }
 
@@ -46,15 +46,22 @@ public class DocumentReadService {
         requireRead(caller);UUID tenant=caller.tenantId();
         return documents.findDocument(tenant,id).chain(found->{
             var doc=found.orElseThrow(DocumentReadService::notFound);
-            return artifacts.listMetadata(tenant,id).chain(list->review(tenant,doc).map(reason->
+            return artifacts.listMetadata(tenant,id).chain(list->review(tenant,doc).chain(reason->cancellation(tenant,doc).map(cancelled->
                     new Detail(DocumentSummary.from(doc),doc.snapshot(),list.stream().map(a->a.kind().wireName()).sorted().toList(),
-                            doc.identity().schemaVersion(),doc.sriMessages(),reason)));
+                            doc.identity().schemaVersion(),doc.sriMessages(),reason,cancelled))));
         });
     }
 
     public Uni<FiscalArtifact> artifact(CallerContext caller,UUID id,ArtifactKind kind){
         requireRead(caller);
         return artifacts.read(caller.tenantId(),id,kind).map(found->found.orElseThrow(DocumentReadService::notFound));
+    }
+
+    private Uni<LocalCancellation> cancellation(UUID tenant,FiscalDocument doc){
+        if(doc.state()!=DocumentState.CANCELLED)return Uni.createFrom().nullItem();
+        return documents.history(tenant,doc.identity().id()).map(events->events.stream()
+                .filter(event->event.current()==DocumentState.CANCELLED).findFirst().map(LocalCancellation::from)
+                .orElseThrow(()->new IllegalStateException("Cancelled document has no local history.")));
     }
 
     private Uni<String> review(UUID tenant,FiscalDocument doc){
