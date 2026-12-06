@@ -2,6 +2,7 @@ package com.astudillo.billing.job.adapter.persistence;
 
 import com.astudillo.billing.job.application.JobRepository;
 import com.astudillo.billing.job.application.JobClaimHook;
+import com.astudillo.billing.job.application.JobTerminalFailureHook;
 import com.astudillo.billing.job.domain.*;
 import com.astudillo.billing.shared.application.UseCaseFailure;
 import io.quarkus.hibernate.reactive.panache.*;
@@ -15,7 +16,10 @@ import java.util.*;
 @ApplicationScoped
 public class PanacheJobRepository implements JobRepository,PanacheRepositoryBase<JobEntity,UUID> {
     private final Instance<JobClaimHook> hooks;
-    public PanacheJobRepository(Instance<JobClaimHook> hooks){this.hooks=hooks;}
+    private final Instance<JobTerminalFailureHook> terminalHooks;
+    public PanacheJobRepository(Instance<JobClaimHook> hooks,Instance<JobTerminalFailureHook> terminalHooks){
+        this.hooks=hooks;this.terminalHooks=terminalHooks;
+    }
 
     private static final String ENQUEUE="""
         WITH inserted AS (
@@ -102,23 +106,30 @@ public class PanacheJobRepository implements JobRepository,PanacheRepositoryBase
         });
     }
 
+    @Override public Uni<Boolean> lockOwnedClaim(BillingJob job) {
+        return Panache.getSession().chain(session->{
+            if(session.currentTransaction()==null)return Uni.createFrom().failure(new IllegalStateException("Caller transaction required for claim lock."));
+            return find(OWNED,ownershipParameters(job)).withLock(LockModeType.PESSIMISTIC_WRITE).firstResult().map(Objects::nonNull);
+        });
+    }
+
     @Override public Uni<Boolean> complete(BillingJob claim,Instant now) {
-        return change(claim,JobStatus.COMPLETED,claim.dueAt(),claim.failureCount(),claim.lastFailure());
+        return change(claim,now,JobStatus.COMPLETED,claim.dueAt(),claim.failureCount(),claim.lastFailure());
     }
 
     @Override public Uni<Boolean> defer(BillingJob claim,Instant now,Instant nextDue) {
         if(nextDue.isBefore(now)) return Uni.createFrom().failure(new IllegalArgumentException("Deferred due time precedes current time."));
-        return change(claim,JobStatus.QUEUED,nextDue,claim.failureCount(),claim.lastFailure());
+        return change(claim,now,JobStatus.QUEUED,nextDue,claim.failureCount(),claim.lastFailure());
     }
 
     @Override public Uni<Boolean> fail(BillingJob claim,Instant now,FailureCategory category,boolean retryable,RetryPolicy retry) {
         int failures=claim.failureCount()+1;
         JobStatus status=!retryable?JobStatus.FAILED:failures>=retry.maxFailures()?JobStatus.EXHAUSTED:JobStatus.QUEUED;
         Instant due=status==JobStatus.QUEUED?now.plus(retry.backoff(failures)):claim.dueAt();
-        return change(claim,status,due,failures,Objects.requireNonNull(category));
+        return change(claim,now,status,due,failures,Objects.requireNonNull(category));
     }
 
-    private Uni<Boolean> change(BillingJob job,JobStatus status,Instant due,int failures,FailureCategory category) {
+    private Uni<Boolean> change(BillingJob job,Instant now,JobStatus status,Instant due,int failures,FailureCategory category) {
         if(job.claimToken()==null) return Uni.createFrom().item(false);
         // Expiry permits another worker to reclaim; it does not discard a finished
         // result if the token is still the owner. Reclaim and finalization are
@@ -126,10 +137,18 @@ public class PanacheJobRepository implements JobRepository,PanacheRepositoryBase
         // affects zero rows even if that worker has already finalized the job.
         var params=ownershipParameters(job);
         params.put("status",status);params.put("due",due);params.put("failures",failures);params.put("category",category);
-        return Panache.withTransaction(() -> update("""
-            status = :status, dueAt = :due, failureCount = :failures, lastFailure = :category,
-            claimToken = null, leaseUntil = null where
-            """+OWNED,params).map(rows -> rows==1));
+        return Panache.withTransaction(() -> {
+            java.util.function.Supplier<Uni<Boolean>> fencedUpdate=()->update("""
+                status = :status, dueAt = :due, failureCount = :failures, lastFailure = :category,
+                claimToken = null, leaseUntil = null where
+                """+OWNED,params).map(rows->rows==1);
+            if(status==JobStatus.FAILED||status==JobStatus.EXHAUSTED){
+                var registered=terminalHooks.stream().filter(hook->hook.kind()==job.kind()).toList();
+                if(registered.size()>1)throw new IllegalStateException("Duplicate terminal failure hook.");
+                if(!registered.isEmpty())return registered.getFirst().finalizeFailure(job,now,status,category,fencedUpdate);
+            }
+            return fencedUpdate.get();
+        });
     }
 
     private static Map<String,Object> ownershipParameters(BillingJob job) {

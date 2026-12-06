@@ -13,8 +13,10 @@ public interface JobRepository {
     Uni<Optional<BillingJob>> findJob(UUID tenant,UUID id);
     /** Requires a matching token and a lease that has not expired, before starting work. */
     Uni<Boolean> isCurrentClaim(BillingJob job,Instant now);
-    /** Lock the current unexpired claim in the caller transaction, before document locks. */
+    /** Lock the current unexpired claim in the caller transaction using the kind-specific lock order. */
     Uni<Boolean> lockCurrentClaim(BillingJob job,Instant now);
+    /** Lock a still-owned claim for result application, even if its lease expired. */
+    Uni<Boolean> lockOwnedClaim(BillingJob job);
     /**
      * Finalization compares the claim token atomically, even after lease expiry.
      * False means another owner or a terminal state won; callers must not retry

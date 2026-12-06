@@ -38,6 +38,16 @@ public class PanacheDocumentRepository implements PanacheRepositoryBase<Document
         });
     }
 
+    @Override public Uni<Optional<FiscalDocument>> lockDocumentInStates(UUID tenant,UUID id,Set<DocumentState> states) {
+        if(states.isEmpty())return Uni.createFrom().item(Optional.empty());
+        return Panache.getSession().chain(session->{
+            if(session.currentTransaction()==null)return Uni.createFrom().failure(new IllegalStateException("Caller transaction required for document lock."));
+            return find("tenantId = ?1 and id = ?2 and status in ?3",tenant,id,states)
+                    .withLock(LockModeType.PESSIMISTIC_WRITE).firstResult()
+                    .map(e->Optional.ofNullable(e).map(row->row.toDomain(mapper)));
+        });
+    }
+
     @Override
     public Uni<TransitionResult> transition(UUID tenant,UUID id,long expectedVersion,DocumentState expectedState,TransitionCommand command) {
         return Panache.withTransaction(() -> find("tenantId = ?1 and id = ?2",tenant,id)

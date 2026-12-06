@@ -11,8 +11,10 @@ public interface DocumentRepository {
     /** Inserts the accepted document and initial event in the same transaction. */
     Uni<FiscalDocument> insert(FiscalDocument document,String actor,String source);
     Uni<Optional<FiscalDocument>> findDocument(UUID tenant,UUID document);
-    /** Caller-owned transaction; lock after the relevant issuance job row. */
+    /** Caller-owned transaction; apply the lock order appropriate to the operation. */
     Uni<Optional<FiscalDocument>> lockDocument(UUID tenant,UUID document);
+    /** Lock only a row currently in one of these states, without loading an unlocked entity first. */
+    Uni<Optional<FiscalDocument>> lockDocumentInStates(UUID tenant,UUID document,Set<DocumentState> states);
     Uni<TransitionResult> transition(UUID tenant,UUID document,long expectedVersion,DocumentState expectedState,TransitionCommand command);
     Uni<List<DocumentTransition>> history(UUID tenant,UUID document);
 }
