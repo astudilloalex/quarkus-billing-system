@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
-mode="${1:---gate-only}"
+mode="${1:---full}"
 [[ "$mode" == --full || "$mode" == --gate-only ]] || { echo "Use --full or --gate-only." >&2; exit 2; }
 engine="${BILLING_CONTAINER_ENGINE:-podman}"
 [[ "$engine" == podman || "$engine" == docker ]] || exit 2
@@ -48,7 +48,7 @@ for route in ["invoices","invoices/preview","credit-notes","debit-notes","withho
 print("Generated OpenAPI matches core and optional guide paths.")
 PY
 # A new synthetic issuer for this disposable run; no real RUC is verified or used.
-ruc="$(python3 -c 'import secrets; print("01"+str(secrets.randbelow(10**11)).zfill(11))')"
+ruc="$(python3 -c 'import secrets; print("01"+str(secrets.randbelow(10**8)).zfill(8)+"001")')"
 request 201 "$admin" POST /api/v1/issuers "$out/issuer.json" -H 'Content-Type: application/json' \
   -d "{\"taxId\":\"$ruc\",\"legalName\":\"Synthetic local issuer\",\"headOfficeAddress\":\"Cuenca fixture\",\"environment\":\"TEST\"}"
 issuer="$(json_field "$out/issuer.json" id)"

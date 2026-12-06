@@ -11,6 +11,9 @@ import java.math.BigDecimal;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.charset.Charset;
+import java.time.format.DateTimeFormatter;
+import java.util.zip.ZipInputStream;
 import java.security.MessageDigest;
 import java.time.*;
 import java.util.*;
@@ -221,11 +224,98 @@ class FiscalXmlAdapterTest {
         assertEquals(INVALID_XML,failure.kind(),"The original W3C schema still requires its actual Signature children.");
     }
 
-    private static FiscalDocument accepted(DocumentType type) {
+    @Test
+    void originalOfficialArchivesAndSixCompleteWireModelsValidateOffline() throws Exception {
+        Properties manifest=new Properties();
+        try(var stream=FiscalXmlAdapterTest.class.getClassLoader().getResourceAsStream("sri/official-source-manifest.properties")){
+            assertNotNull(stream);manifest.load(new InputStreamReader(stream,StandardCharsets.UTF_8));
+        }
+        var registry=LocalSchemaRegistry.fromClasspath();
+        var serializer=new FiscalXmlSerializer(new ProviderRucPolicy(registry.providerFieldName(),Optional.of(TAX_ID),true));
+        for(var type:DocumentType.values()){
+            String prefix="source."+type.code()+".";
+            String version=manifest.getProperty(prefix+"version");
+            var definition=SriXmlDefinition.select(type,version);
+            String resource=manifest.getProperty(prefix+"archive-resource");
+            byte[] archive=classpath(resource);
+            assertEquals(manifest.getProperty(prefix+"archive-sha256"),hash(archive));
+            Map<String,byte[]> members=new HashMap<>();
+            try(var zip=new ZipInputStream(new ByteArrayInputStream(archive),Charset.forName("IBM437"))){
+                for(var entry=zip.getNextEntry();entry!=null;entry=zip.getNextEntry())
+                    if(!entry.isDirectory())members.put(entry.getName(),zip.readAllBytes());
+            }
+            String schemaMember=manifest.getProperty(prefix+"schema-member");
+            byte[] schema=members.get(schemaMember);
+            assertNotNull(schema);
+            assertEquals(manifest.getProperty(prefix+"schema-sha256"),hash(schema));
+            assertArrayEquals(schema,classpath("sri/xsd/fiscal/"+schemaMember.substring(schemaMember.lastIndexOf('/')+1)));
+            // The publisher's XML is a generator template with version0
+            // and a workstation schema hint. Retain it verbatim; never
+            // manufacture a different official example or relax the XSD.
+            byte[] example=members.get(manifest.getProperty(prefix+"example-member"));
+            assertNotNull(example);assertEquals(manifest.getProperty(prefix+"example-sha256"),hash(example));
+            assertEquals("version0",parse(example).getDocumentElement().getAttribute("version"));
+            assertEquals(INVALID_XML,assertThrows(FiscalXmlFailure.class,()->registry.validate(type,version,example,UNSIGNED)).kind());
+
+            String name=resource.substring(resource.lastIndexOf('/')+1).replace(".zip",".xml");
+            byte[] fixture=classpath("sri/verified-fixtures/"+name);
+            assertEquals(FULL_SCHEMA,registry.validate(type,version,fixture,UNSIGNED));
+            var raw=parse(fixture).getDocumentElement();
+            String dateName=type==DISPATCH_GUIDE?"fechaIniTransporte":"fechaEmision";
+            var date=LocalDate.parse(value(raw,dateName),DateTimeFormatter.ofPattern("dd/MM/uuuu",Locale.ROOT));
+            var body=new ArrayList<WireElement>();
+            var additional=new ArrayList<AdditionalField>();
+            for(var element:elements(raw)){
+                if(element.getTagName().equals("infoTributaria"))continue;
+                if(element.getTagName().equals("infoAdicional")){
+                    for(var field:elements(element))additional.add(new AdditionalField(field.getAttribute("nombre"),field.getTextContent()));
+                }else body.add(wire(element));
+            }
+            additional.add(new AdditionalField("Escaped fixture",ESCAPED));
+            var doc=accepted(type,date);
+            byte[] serialized=serializer.serialize(doc,new WireBody(body,additional));
+            assertEquals(FULL_SCHEMA,registry.validate(type,version,serialized,UNSIGNED));
+            var generated=parse(serialized).getDocumentElement();
+            assertEquals(doc.identity().accessKey(),value(generated,"claveAcceso"));
+            assertEquals(ESCAPED,value(generated,"razonSocial"));
+            assertEquals(body,elements(generated).stream().filter(e->!Set.of("infoTributaria","infoAdicional").contains(e.getTagName()))
+                    .map(FiscalXmlAdapterTest::wire).toList());
+            assertEquals(1,elements((Element)generated.getElementsByTagName("infoAdicional").item(0)).stream()
+                    .filter(e->"RUC Proveedor".equals(e.getAttribute("nombre"))&&TAX_ID.equals(e.getTextContent())).count());
+            String invalid=new String(serialized,StandardCharsets.UTF_8).replaceFirst("<ruc>[^<]+</ruc>","");
+            assertEquals(INVALID_XML,assertThrows(FiscalXmlFailure.class,()->registry.validate(type,version,bytes(invalid),UNSIGNED)).kind());
+            String wrongVersion=new String(serialized,StandardCharsets.UTF_8).replace("version=\""+version+"\"","version=\"9.9.9\"");
+            assertEquals(INVALID_XML,assertThrows(FiscalXmlFailure.class,()->registry.validate(type,version,bytes(wrongVersion),UNSIGNED)).kind());
+        }
+    }
+
+    private static List<Element> elements(Element parent){
+        var list=new ArrayList<Element>();
+        for(Node child=parent.getFirstChild();child!=null;child=child.getNextSibling())if(child instanceof Element e)list.add(e);
+        return list;
+    }
+    private static WireElement wire(Element e){
+        var attrs=new LinkedHashMap<String,String>();
+        var attributes=e.getAttributes();
+        for(int i=0;i<attributes.getLength();i++){
+            var attr=attributes.item(i);attrs.put(attr.getNodeName(),attr.getNodeValue());
+        }
+        var children=elements(e);
+        return children.isEmpty()?withAttributes(e.getTagName(),attrs,e.getTextContent()):
+                new WireElement(e.getTagName(),attrs,null,children.stream().map(FiscalXmlAdapterTest::wire).toList());
+    }
+    private static byte[] classpath(String path)throws IOException{
+        try(var stream=FiscalXmlAdapterTest.class.getClassLoader().getResourceAsStream(path)){
+            if(stream==null)throw new FileNotFoundException(path);return stream.readAllBytes();
+        }
+    }
+
+    private static FiscalDocument accepted(DocumentType type) {return accepted(type,DATE);}
+    private static FiscalDocument accepted(DocumentType type,LocalDate date) {
         String version=switch(type){case INVOICE,PURCHASE_SETTLEMENT,CREDIT_NOTE,DISPATCH_GUIDE->"1.1.0";case DEBIT_NOTE->"1.0.0";case WITHHOLDING_CERTIFICATE->"2.0.0";};
         var series=new FiscalSeries(UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),TAX_ID,"001","002",type,SriEnvironment.TEST);
-        String key=AccessKey.generate(DATE,type,TAX_ID,SriEnvironment.TEST,"001","002",10,"01234567");
-        var identity=new DocumentIdentity(UUID.randomUUID(),series,DATE,"000000010",key,"01234567",version);
+        String key=AccessKey.generate(date,type,TAX_ID,SriEnvironment.TEST,"001","002",10,"01234567");
+        var identity=new DocumentIdentity(UUID.randomUUID(),series,date,"000000010",key,"01234567",version);
         var snapshot=new FiscalSnapshot(new FiscalSnapshot.IssuerSnapshot(TAX_ID,ESCAPED,"Fixture trade","Cuenca","Fixture site","001",
                 "002",true,"123","1",true),Map.of());
         return FiscalDocument.accepted(identity,snapshot,Instant.parse("2025-02-07T12:00:00Z"));

@@ -64,7 +64,7 @@ class EventStreamResourceTest {
     private Site site()throws Throwable{
         var site=new Site(UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID());
         var now=Instant.now().truncatedTo(ChronoUnit.MICROS);UUID establishment=UUID.randomUUID();
-        String ruc="01"+String.format(Locale.ROOT,"%011d",new SecureRandom().nextLong(100_000_000_000L));
+        String ruc="01"+String.format(Locale.ROOT,"%08d",new SecureRandom().nextLong(100_000_000L))+"001";
         VertxContextSupport.subscribeAndAwait(()->tenants.addTenant(new Tenant(site.tenant(),"Synthetic event tenant",true)));
         VertxContextSupport.subscribeAndAwait(()->issuers.insert(new Issuer(site.issuer(),site.tenant(),ruc,"Synthetic issuer",null,"Local",
                 true,null,null,false,SriEnvironment.TEST,RecordStatus.ACTIVE,now,now)));

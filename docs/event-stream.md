@@ -89,18 +89,18 @@ late-commit ordering, disconnect cleanup and a short-lived verified token.
 The test uses a two-event page, 100 ms poll and 350 ms heartbeat.
 
 For an already running **disposable** local container stack, first run the
-local guide's gate-only walkthrough; pass its synthetic invoice request to
-the packaged reconnect check:
+local guide's full walkthrough (which also invokes this check), or reuse
+its synthetic invoice request for the standalone packaged reconnect check:
 
 ```sh
-./scripts/local/walkthrough.sh --gate-only
+./scripts/local/walkthrough.sh --full
 python3 scripts/local/sse-resume.py /path/to/walkthrough/invoice-request.json
 ```
 
 The latter issues separate synthetic commands, disconnects after the first
 event, compares replay with durable PostgreSQL bytes, restarts only that
 disposable app container (retaining database and identity fixture), resumes
-again, and verifies the same ordered events. It accepts the known fail-closed
-schema gate or a synthetic local authorization, never uses external services,
+again, and verifies the same ordered events. It accepts the historical fail-closed
+schema diagnostic or the current synthetic local authorization, never uses external services,
 and reports its SOAP counters. A successful gate-only check does not imply
 official fiscal XSD validation.

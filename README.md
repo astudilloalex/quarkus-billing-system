@@ -11,12 +11,13 @@ See [migration parity](docs/migration-coverage.md),
 [architecture](docs/architecture.md), [deployment](docs/local-deployment.md),
 and the [operator runbook](docs/operations.md).
 
-**Release gate:** local fixtures and signed SOAP/PDF integration tests do not
-establish compliance with the current SRI fiscal XSDs. The original fiscal
-ZIPs and original technical guide PDF bytes/hash are still required in
-[the pinned XML contract](docs/sri-xml-contracts.md). The packaged business
-adapter fails closed when those assets are unavailable. Never send fixture
-documents to a live SRI endpoint.
+**Fiscal evidence:** the original five baseline SRI XSDs, original archive
+members and current guide 2.34 PDF hash are pinned in [the XML contract](docs/sri-xml-contracts.md).
+Local full unsigned/signed schema validation, independent signatures and
+synthetic SOAP/PDF tests establish the documented offline contract, not
+live regulatory authorization or additional unsupported tax profiles.
+Missing or altered schema assets fail closed. Never send fixture documents
+to a live SRI endpoint.
 
 ## Prerequisites
 
@@ -63,15 +64,13 @@ The repeatable [integration walkthrough](docs/integration-guide.md) provisions
 a synthetic issuer/location/certificate and runs the English request examples:
 
 ```sh
-./scripts/local/walkthrough.sh --gate-only
-# After the original official contract pins and current annex are verified:
 ./scripts/local/walkthrough.sh --full
 ```
 
-The first command verifies the current fail-closed XML gate and no SOAP
-submission. It is not a successful authorization test. The second requires
-the real contract pins, and verifies five local authorizations and PDFs,
-idempotent replay, one explicit rejection and tenant isolation.
+The full walkthrough uses the pinned original contracts and verifies five
+synthetic local authorizations and PDFs, idempotent replay, one explicit
+rejection and tenant isolation. The historical `--gate-only` diagnostic
+is for an installation with missing official pins, not the normal package.
 
 ## Build, test and run the JVM distribution
 
@@ -504,8 +503,8 @@ receivers. [Operations](docs/operations.md) documents admin audit, correlation,
 health and metric series. The three optional extensions are tracked
 individually: #32 purchase settlements (type 03), #33 explicit email delivery,
 and #34 tenant SSE. The [type 03 extension](docs/purchase-settlements.md)
-adds POST /api/v1/purchase-settlements, with its own provisional source
-mapping, supplier fixture and still-required XSD pin. [Explicit email
+adds POST /api/v1/purchase-settlements, with its own byte-pinned type-03 source
+mapping and verified supplier fixture. [Explicit email
 delivery](docs/email-delivery.md) queues the exact retained XML/PDF to
 the recorded single recipient, with scoped receipts, persistent retry
 and review of ambiguous SMTP outcomes. It is disabled by default. [Tenant SSE](docs/event-stream.md)
