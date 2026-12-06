@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import java.time.*;
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -85,8 +86,16 @@ class CatalogResourceTest {
         assertEquals("OUT_OF_SCOPE",out.classification()); assertNull(out.percentage());
         assertThrows(UseCaseFailure.class, () -> VertxContextSupport.subscribeAndAwait(() ->
             catalog.requireFiscal(CatalogKind.TRANSFER_REASONS, "", "01", LocalDate.parse("2026-02-07"), "reason")));
+        for (String day : List.of("2025-12-31", "2026-01-01", "2026-02-07")) {
+            var on = LocalDate.parse(day);
+            var entry = VertxContextSupport.subscribeAndAwait(() ->
+                    catalog.requireFiscal(CatalogKind.TAX_RATES, "2", "4", on, "rateCode"));
+            assertEquals(0, new BigDecimal("15").compareTo(entry.percentage()));
+            var page = VertxContextSupport.subscribeAndAwait(() -> catalog.list(CatalogKind.TAX_RATES, on, null, 100));
+            assertEquals(1, page.items().stream().filter(it -> it.parentCode().equals("2") && it.code().equals("4")).count());
+        }
         assertThrows(UseCaseFailure.class, () -> VertxContextSupport.subscribeAndAwait(() ->
-            catalog.requireFiscal(CatalogKind.TAX_RATES, "2", "4", LocalDate.parse("2026-02-07"), "rateCode")));
+            catalog.requireFiscal(CatalogKind.TAX_RATES, "2", "4", LocalDate.parse("2024-03-31"), "rateCode")));
     }
 
     @Test

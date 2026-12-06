@@ -22,14 +22,9 @@ catalog administration endpoint.
 - [SRI IVA page](https://www.sri.gob.ec/impuesto-al-valor-agregado-iva) and
   [Circular NAC-DGECCGC25-00000006, sections 1 and 2](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar?id=236482f4-6125-42fd-b073-62c99d08233d&nombre=NAC-DGECCGC25-00000006.pdf).
   Decree 198 establishes the 15% period from 2024-04-01 and decree 470
-  continues it for 2025. The circular says the last 15% rate remains until a
-  new executive decree, but the SRI general IVA page observed for this
-  migration lists 13%; the newer decree/effective date establishing the
-  difference was not located. **General VAT applicability after 2025 is
-  unresolved here**; neither 13% nor 15% is assumed valid for that period by
-  the production validator. The zero rate and qualifying 5% materials rate
-  (from 2024-04-01) are independently documented. A later reviewed migration
-  can restore the verified general-rate interval.
+  continues it for 2025. Section 2 of the circular maintains 15% until
+  changed by executive decree. V19 records that continuation from 2026-01-01.
+  Reduced tourism rates have their own eligibility and decree dates.
 
 ## Upstream inventory and decisions
 
@@ -40,7 +35,7 @@ silently used for issuance.
 
 | Upstream collection | Verified/corrected in V4 | Deferred or application data |
 | --- | --- | --- |
-| Tax rates (8 VAT entries; tax families 2, 3, 5) | 2/0 zero; 2/4 15% in verified 2024–2025 period; 2/5 starts 2024-04-01, not upstream January; 2/6 outside scope, 2/7 exempt (not percentages). | 2/2 and 2/3 historical applicability dates not resolved; 2/8 differentiated tourism need transaction-specific decree and days (not 0%); 2/10 officially recognized 13% code, unresolved current general-rate period. ICE and bottle-tax rates not present in upstream tax-rate seed and require their applicable rules. |
+| Tax rates (8 VAT entries; tax families 2, 3, 5) | 2/0 zero; 2/4 15% from April 2024, continued by V19; 2/5 starts 2024-04-01, not upstream January; 2/6 outside scope, 2/7 exempt (not percentages). | 2/2 and 2/3 historical applicability dates not resolved; 2/8 differentiated tourism need transaction-specific decree and days (not 0%); 2/10 officially recognized 13% code, unresolved current general-rate period. ICE and bottle-tax rates not present in upstream tax-rate seed and require their applicable rules. |
 | Withholding (36 rows) | 6/4580 dated ISD rows in Table 20, including historical 2022 quarters and current 5% from 2024-04-01; added table code 4586 with its source start. VAT XML codes 2/1,2,3,9,10,11,7,8 per Table 20. | Upstream IVA 721,723,725,727,729,731 are not the electronic XML Table 20 codes; they are replaced by 1,2,3,9,10,11 respectively. All income-tax rows deferred pending verified applicable ATS revision: 303,304,307,308,309,310,312,319,320,322,323,332,340,341,342,343,344,303A,304A,304C,304D,311,343A,343B,343C,344A,344B,3440,3482. The Aug 2026 ATS catalog is published but not retrieved as a verified workbook. January 2023 ISD gap in Table 20 remains unfilled. |
 | Payment methods (8 rows) | 01,15,16,17,18,19,20,21, dates from Table 24. | None; no assumed expiry. |
 | Identification types (5 rows) | 04–08, Table 6; no dates stated. | Type-specific identification validation rules are S11, not inferred from reference regexes. |
