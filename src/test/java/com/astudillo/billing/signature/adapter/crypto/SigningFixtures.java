@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class SigningFixtures {
     private static final String PASSWORD="disposable-signing-fixture-only";
-    static final String TAX_A="0100000000001",TAX_B="0100000000002";
+    static final String TAX_A="0100000000001",TAX_B="0100000001001";
     private SigningFixtures(){}
 
     static Path create(Path location,String name)throws Exception {
@@ -42,12 +42,20 @@ final class SigningFixtures {
         return AccessKey.generate(LocalDate.of(2025,2,7),DocumentType.INVOICE,taxId,SriEnvironment.TEST,"001","002",1,"01234567");
     }
     static byte[] xml(String taxId) {
-        // Synthetic fiscal-shaped unsigned input. Official fiscal schema
-        // acceptance is an additional gate after #13's original XSDs arrive.
+        // Complete synthetic invoice satisfying the original selected 1.1.0 schema.
         return ("<?xml version=\"1.0\" encoding=\"UTF-8\"?><factura id=\"comprobante\" version=\"1.1.0\">"+
-                "<infoTributaria><ambiente>1</ambiente><ruc>"+taxId+"</ruc><claveAcceso>"+key(taxId)+
-                "</claveAcceso><codDoc>01</codDoc></infoTributaria><infoFactura><razonSocialComprador>Café &amp; libros &lt;edición&gt;"+
-                "</razonSocialComprador><importeTotal>12.50</importeTotal></infoFactura></factura>").getBytes(StandardCharsets.UTF_8);
+                "<infoTributaria><ambiente>1</ambiente><tipoEmision>1</tipoEmision><razonSocial>Synthetic issuer</razonSocial>"+
+                "<ruc>"+taxId+"</ruc><claveAcceso>"+key(taxId)+"</claveAcceso><codDoc>01</codDoc><estab>001</estab>"+
+                "<ptoEmi>002</ptoEmi><secuencial>000000001</secuencial><dirMatriz>Cuenca</dirMatriz></infoTributaria>"+
+                "<infoFactura><fechaEmision>07/02/2025</fechaEmision><tipoIdentificacionComprador>05</tipoIdentificacionComprador>"+
+                "<razonSocialComprador>Café &amp; libros &lt;edición&gt;</razonSocialComprador><identificacionComprador>0100000000</identificacionComprador>"+
+                "<totalSinImpuestos>12.50</totalSinImpuestos><totalDescuento>0.00</totalDescuento><totalConImpuestos><totalImpuesto>"+
+                "<codigo>2</codigo><codigoPorcentaje>0</codigoPorcentaje><baseImponible>12.50</baseImponible><valor>0.00</valor>"+
+                "</totalImpuesto></totalConImpuestos><importeTotal>12.50</importeTotal><moneda>DOLAR</moneda></infoFactura>"+
+                "<detalles><detalle><descripcion>Synthetic book</descripcion><cantidad>1.000000</cantidad>"+
+                "<precioUnitario>12.500000</precioUnitario><descuento>0.00</descuento><precioTotalSinImpuesto>12.50</precioTotalSinImpuesto>"+
+                "<impuestos><impuesto><codigo>2</codigo><codigoPorcentaje>0</codigoPorcentaje><tarifa>0.00</tarifa>"+
+                "<baseImponible>12.50</baseImponible><valor>0.00</valor></impuesto></impuestos></detalle></detalles></factura>").getBytes(StandardCharsets.UTF_8);
     }
 
     static String fingerprint(X509Certificate cert)throws Exception {

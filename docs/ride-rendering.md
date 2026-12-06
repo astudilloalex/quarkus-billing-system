@@ -38,7 +38,9 @@ database transaction surrounds that work.
 
 The [official SRI electronic invoicing page](https://www.sri.gob.ec/facturacion-electronica)
 lists the current [technical guide 2.34 (July 2026)](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/f8d9bb36-5632-4f96-b463-b9265b55338c/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.34.pdf).
-The official PDF text and examples are now verified (2026-12-05).
+The official original 142-page PDF, SHA-256
+`7333aebfbdf2cb3ba83f9fc67a7a7f0346ca59506480a260cc42f96dbdfc13c9`,
+was retrieved and verified 2026-12-05.
 Section 9.19 describes the Annex 2 printed models (pages 60–65);
 sections 9.20–9.21 and Annex 2 state that the barcode is optional and
 give GS1-128 placement guidance. Our local symbol is an ordinary
@@ -47,9 +49,9 @@ printed as text; no unverified GS1 application identifier/FNC1 contract
 is asserted. Annex 26, page 135, requires the applicable third-party
 provider RUC in additional information and shows it in the RIDE. We
 print the exact `RUC Proveedor` value retained in the authorization
-wrapper, not the current configuration. Original fiscal ZIPs and
-transferable guide bytes/hash remain the release gate in
-`docs/sri-xml-contracts.md`; local PDF tests do not claim XSD validity.
+wrapper, not the current configuration. Original fiscal XSD/archive and
+PDF guide hashes are pinned in `docs/sri-xml-contracts.md`. Local renderer
+tests consume actual XSD-validated, signed synthetic authorizations.
 
 The document names (FACTURA, NOTA DE CRÉDITO, NOTA DE DÉBITO, COMPROBANTE DE
 RETENCIÓN, GUÍA DE REMISIÓN), original SRI authorization metadata, and fiscal
@@ -84,9 +86,9 @@ downloads.
 
 Use the disposable PostgreSQL setup and Java 25 described in the README.
 The targeted test uses real typed mappers and the real local PKCS#12 signer,
-a local SOAP stub, and an explicit test-only XML boundary where the original
-SRI XSD archives are unavailable. It does not represent an official
-schema-validation result or a live SRI submission.
+a local SOAP stub, and the actual original fiscal XSD validation before
+and after signing. It proves the original schema acceptance and local
+rendering, not live SRI authorization.
 
 ```sh
 ./gradlew test --tests '*IssuanceWorkflowTest.*Ride*' \

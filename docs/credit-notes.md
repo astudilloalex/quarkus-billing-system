@@ -44,9 +44,9 @@ period: net 19.00, tax 2.85, credit 21.85. All fixtures are synthetic.
 ./gradlew clean build --console=plain
 ```
 
-Tests use real PostgreSQL, OIDC, the actual mapper and scoped PKCS12 signer,
-and loopback SOAP with authorization-only reconciliation. The mapper
-serialization/issuance test preparation explicitly does not substitute for
-official fiscal XSD validation. Original 1.1.0 ZIP and current guide are
-still required; full unsigned/signed validation and actual production
-workflow remain merge gates.
+Tests use real PostgreSQL, OIDC, the actual mapper, byte-pinned original
+notaCredito 1.1.0 schema and scoped PKCS12 signer, and loopback SOAP
+authorization-only reconciliation. Both complete synthetic credit notes
+pass the original XSD before and after signing in the actual production
+preparation bridge. External original references, dated tax and replay
+are verified without live SRI.
