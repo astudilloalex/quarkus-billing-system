@@ -43,7 +43,7 @@ been approved. #13's official archive/annex gate remains open.
 | [document.controller.ts][documents] GET documents/formats, POST download/:templateId, save/:templateId | Generic template-driven output in multiple formats | Fiscal document query and artifact API only | Outside core generic rendering | Query/RIDE tests |
 | [realtime.controller.ts][realtime] SSE realtime/events; [realtime.service.ts][realtime-service] | Real-time broadcast with legacy token handling | Durable tenant document feed foundation (#28) | Optional #34; no token in query; stream contract delivered separately | Event persistence tests |
 | [sri.enums.ts][enum] type 03 enum; no corresponding upstream issuance decorator | Purchase settlement type declaration only | POST purchase-settlements | Optional #32 implemented locally against 2.34 Annex 17 text; original 1.1.0 XSD validation pending | purchase-settlement.json; local supplier XML/PDF test |
-| [common.dto.ts][common] recipient contact fields; [ride.service.ts][ride] | Recipient and printed data | Optional #33 explicit email delivery | Optional extension; no automatic email promised by core | Separate email story |
+| [common.dto.ts][common] recipient contact fields; [ride.service.ts][ride] | Recipient and printed data | POST documents/{id}/email-deliveries, GET delivery receipt | Optional #33, recorded single address, exact XML/PDF, explicit key, bounded safe SMTP retry and ambiguous review; disabled by default | IssuanceWorkflowTest.email*, email-delivery.md |
 
 ## What the evidence establishes
 

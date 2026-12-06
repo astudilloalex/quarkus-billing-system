@@ -36,7 +36,7 @@ public class PanacheJobRepository implements JobRepository,PanacheRepositoryBase
     private static final String CLAIM="""
         WITH candidates AS (
             SELECT id FROM billing.billing_jobs
-            WHERE ((kind='ISSUANCE' AND :issuance) OR (kind='AUTHORIZATION_LOOKUP' AND :lookup) OR (kind='RIDE_RENDER' AND :ride) OR (kind='WEBHOOK_DELIVERY' AND :webhook))
+            WHERE ((kind='ISSUANCE' AND :issuance) OR (kind='AUTHORIZATION_LOOKUP' AND :lookup) OR (kind='RIDE_RENDER' AND :ride) OR (kind='WEBHOOK_DELIVERY' AND :webhook) OR (kind='EMAIL_DELIVERY' AND :email))
             AND ((status='QUEUED' AND due_at<=:now) OR (status='CLAIMED' AND lease_until<=:now))
             ORDER BY due_at,id LIMIT :batch FOR UPDATE SKIP LOCKED
         ), claimed AS (
@@ -73,6 +73,7 @@ public class PanacheJobRepository implements JobRepository,PanacheRepositoryBase
                 .setParameter("lookup",kinds.contains(JobKind.AUTHORIZATION_LOOKUP))
                 .setParameter("ride",kinds.contains(JobKind.RIDE_RENDER))
                 .setParameter("webhook",kinds.contains(JobKind.WEBHOOK_DELIVERY))
+                .setParameter("email",kinds.contains(JobKind.EMAIL_DELIVERY))
                 .setParameter("batch",batch).setParameter("now",now).setParameter("until",now.plus(lease))
                 .getResultList().chain(ids -> ids.isEmpty()?Uni.createFrom().item(List.<BillingJob>of()):
                     find("id in ?1 order by dueAt,id",ids).list().map(rows -> rows.stream().map(JobEntity::toDomain).toList()))

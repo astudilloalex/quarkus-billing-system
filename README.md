@@ -505,5 +505,8 @@ health and metric series. The three optional extensions are tracked
 individually: #32 purchase settlements (type 03), #33 explicit email delivery,
 and #34 tenant SSE. The [type 03 extension](docs/purchase-settlements.md)
 adds POST /api/v1/purchase-settlements, with its own provisional source
-mapping, supplier fixture and still-required XSD pin. These extensions
+mapping, supplier fixture and still-required XSD pin. [Explicit email
+delivery](docs/email-delivery.md) queues the exact retained XML/PDF to
+the recorded single recipient, with scoped receipts, persistent retry
+and review of ambiguous SMTP outcomes. It is disabled by default. These extensions
 are not inferred to be part of the five-route core contract. See the [parity matrix](docs/migration-coverage.md).
