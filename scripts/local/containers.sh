@@ -59,7 +59,9 @@ write_env() {
   if "$engine" volume inspect "$volume" >/dev/null 2>&1; then
     echo "Existing database volume without its environment files; restore the files or explicitly reset." >&2; exit 1
   fi
-  local pg_password migration runtime encryption
+  local pg_password migration runtime encryption mock_email
+  mock_email="${BILLING_LOCAL_ENABLE_MOCK_EMAIL:-false}"
+  [[ "$mock_email" == true || "$mock_email" == false ]] || { echo "BILLING_LOCAL_ENABLE_MOCK_EMAIL must be true or false." >&2; exit 2; }
   pg_password="$(openssl rand -hex 24)"
   migration="$(openssl rand -hex 24)"
   runtime="$(openssl rand -hex 24)"
@@ -95,7 +97,7 @@ BILLING_JOB_TICK_INTERVAL=1s
 BILLING_JOB_BATCH_SIZE=10
 BILLING_JOB_LEASE_DURATION=PT60S
 BILLING_JOB_MAX_FAILURES=5
-BILLING_EMAIL_ENABLED=false
+BILLING_EMAIL_ENABLED=$mock_email
 BILLING_MAIL_MOCK=true
 ENV
   chmod 600 "$state/db.env" "$state/app.env"

@@ -598,6 +598,34 @@ paths:
         '403': {description: Billing read permission required.}
         '404': {description: Missing or foreign receipt.}
 
+  /api/v1/events:
+    get:
+      summary: Subscribe to durable tenant document status events (SSE)
+      description: Requires a verified bearer and billing reader, writer or admin. Without a cursor, starts at the current committed head. A valid Last-Event-ID resumes strictly after it; no token query parameter. Idle heartbeat comments have no ID. Stream closes at token expiry.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: Last-Event-ID, in: header, description: Last fully processed event UUID belonging to the authenticated tenant; omit to start at current head., schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Durable document event frames, with event UUID, event type and exact persisted schema-versioned JSON; idle comment heartbeat.
+          headers:
+            Cache-Control: {schema: {type: string, example: no-store}}
+          content:
+            text/event-stream:
+              schema: {type: string}
+              example: |
+                id: 00000000-0000-4000-8000-000000000010
+                event: document.authorized
+                data: {"schemaVersion":1,"eventId":"00000000-0000-4000-8000-000000000010","type":"document.authorized","occurredAt":"2026-04-08T15:05:00Z","documentId":"00000000-0000-4000-8000-000000000011","issuerId":"00000000-0000-4000-8000-000000000012","documentType":"INVOICE","status":"AUTHORIZED"}
+
+                : heartbeat
+        '401': {description: Missing or expired authentication before streaming.}
+        '403': {description: Tenant or billing read permission denied before streaming.}
+        '409':
+          description: EVENT_CURSOR_UNAVAILABLE; refresh the document list and reconnect without a cursor.
+          content:
+            application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
+
 components:
   securitySchemes:
     bearerAuth:

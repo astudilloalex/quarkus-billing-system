@@ -96,8 +96,11 @@ curl -fsS http://127.0.0.1:9000/q/health/ready
 
 Optional [explicit email delivery](email-delivery.md) is disabled in newly
 generated local stack settings. The disposable test profile always uses the
-Quarkus mock mailbox; no external mail is part of the walkthrough. Configure real SMTP only in a separate
-operator-approved deployment.
+Quarkus mock mailbox. Set BILLING_LOCAL_ENABLE_MOCK_EMAIL=true only when
+creating a fresh disposable stack to exercise explicit mock delivery; the
+existing private app.env is never overwritten. No external mail is part
+of the walkthrough. Configure real SMTP only in a separate operator-approved
+deployment.
 
 Shutdown stops new scheduler batches; unfinished claims remain in PostgreSQL
 and are recovered by lease expiry/token fencing. The app never resets leases

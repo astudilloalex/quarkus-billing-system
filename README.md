@@ -11,7 +11,7 @@ See [migration parity](docs/migration-coverage.md),
 [architecture](docs/architecture.md), [deployment](docs/local-deployment.md),
 and the [operator runbook](docs/operations.md).
 
-**Fiscal evidence:** the original five baseline SRI XSDs, original archive
+**Fiscal evidence:** the original five baseline SRI XSDs and optional type-03 XSD, original archive
 members and current guide 2.34 PDF hash are pinned in [the XML contract](docs/sri-xml-contracts.md).
 Local full unsigned/signed schema validation, independent signatures and
 synthetic SOAP/PDF tests establish the documented offline contract, not
@@ -43,7 +43,8 @@ with restrictive permissions; secrets never belong in git.
 
 ```sh
 ./scripts/local/containers.sh build
-./scripts/local/containers.sh up
+# Explicitly enable only the mock mailbox for the full disposable optional checks.
+BILLING_LOCAL_ENABLE_MOCK_EMAIL=true ./scripts/local/containers.sh up
 ./scripts/local/containers.sh status
 TOKEN=$(./scripts/local/containers.sh token billing-admin)
 curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/issuers
@@ -67,10 +68,14 @@ a synthetic issuer/location/certificate and runs the English request examples:
 ./scripts/local/walkthrough.sh --full
 ```
 
-The full walkthrough uses the pinned original contracts and verifies five
+The full walkthrough uses the pinned original contracts and verifies all six
 synthetic local authorizations and PDFs, idempotent replay, one explicit
-rejection and tenant isolation. The historical `--gate-only` diagnostic
-is for an installation with missing official pins, not the normal package.
+rejection, tenant isolation, one mock-only email and ordered SSE replay across
+the app restart. The mock-email setting must be explicit when creating the
+disposable stack; if omitted, local email is disabled. For an existing
+disposable stack, follow the [integration guide](docs/integration-guide.md).
+The historical `--gate-only` diagnostic is for an installation with missing
+official pins, not the normal package.
 
 ## Build, test and run the JVM distribution
 
@@ -507,5 +512,7 @@ adds POST /api/v1/purchase-settlements, with its own byte-pinned type-03 source
 mapping and verified supplier fixture. [Explicit email
 delivery](docs/email-delivery.md) queues the exact retained XML/PDF to
 the recorded single recipient, with scoped receipts, persistent retry
-and review of ambiguous SMTP outcomes. It is disabled by default. These extensions
+and review of ambiguous SMTP outcomes. It is disabled by default. [Tenant SSE](docs/event-stream.md)
+streams the durable status events, supports a scoped Last-Event-ID cursor
+and disconnect/expiry cleanup. These extensions
 are not inferred to be part of the five-route core contract. See the [parity matrix](docs/migration-coverage.md).
