@@ -63,6 +63,6 @@ all filters, cursor ties, original-language rejection diagnostics, all
 roles, 404 isolation, exact signed/wrapper/PDF bytes and the actual issued
 Location are tested. PDF bytes in the storage fixture are synthetic, not
 a RIDE rendering claim (#27). Repeated status/list/download reads after
-test-only mapped issuance and actual loopback SOAP authorization do not
-increase either network operation count. The final production fiscal
-walkthrough still depends on the original SRI archive/profile gates.
+actual schema-validated, scoped signed issuance and local SOAP authorization do not
+increase either network operation count. The original SRI baselines are
+byte-pinned; the synthetic local authorization is not live SRI acceptance.

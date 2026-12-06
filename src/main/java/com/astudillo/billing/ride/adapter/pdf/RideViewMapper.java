@@ -36,8 +36,11 @@ final class RideViewMapper {
             case WITHHOLDING_CERTIFICATE -> {withholding(data,sections);yield "COMPROBANTE DE RETENCIÓN";}
             case DISPATCH_GUIDE -> {guide(data,sections);yield "GUÍA DE REMISIÓN";}
         };
-        if(!data.rows("additionalFields").isEmpty())sections.add(new Section("Additional information",
-                data.rows("additionalFields").stream().map(row->fact(row.text("name"),row.text("value"))).toList(),List.of()));
+        var additional=new ArrayList<>(data.rows("additionalFields").stream().map(row->fact(row.text("name"),row.text("value"))).toList());
+        // The managed provider field is added at XML preparation, not supplied
+        // by a client. Retain that historical authorized value in the RIDE.
+        if(evidence.providerTaxId()!=null)additional.add(fact("RUC Proveedor",evidence.providerTaxId()));
+        if(!additional.isEmpty())sections.add(new Section("Additional information",additional,List.of()));
         return new RideView(title,document.identity().accessKey(),barcode,identity,company,sections);
     }
 

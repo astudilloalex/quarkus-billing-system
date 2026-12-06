@@ -15,7 +15,7 @@ import org.xml.sax.*;
 import org.xml.sax.helpers.DefaultHandler;
 
 record AuthorizedRideEvidence(String authorizationNumber,OffsetDateTime authorizedAt,String environmentLabel,
-                              String documentNumber,String issueDate,String emissionType) {
+                              String documentNumber,String issueDate,String emissionType,String providerTaxId) {
     private static final String SIGNATURE="http://www.w3.org/2000/09/xmldsig#";
 
     static AuthorizedRideEvidence verify(FiscalDocument document,byte[] wrapper,byte[] signedBytes){
@@ -52,7 +52,7 @@ record AuthorizedRideEvidence(String authorizationNumber,OffsetDateTime authoriz
                     "fechaIniTransporte":"fechaEmision");
             if(!date.equals(expected.issueDate().format(DateTimeFormatter.ofPattern("dd/MM/uuuu",Locale.ROOT))))throw invalid();
             return new AuthorizedRideEvidence(number,at,environment+" ("+actual.name()+")",
-                    value(header,"estab")+"-"+value(header,"ptoEmi")+"-"+value(header,"secuencial"),date,"NORMAL (1)");
+                    value(header,"estab")+"-"+value(header,"ptoEmi")+"-"+value(header,"secuencial"),date,"NORMAL (1)",provider(embedded));
         }catch(RideRenderFailure failure){throw failure;}
         catch(Exception failure){throw invalid();}
     }
@@ -76,6 +76,27 @@ record AuthorizedRideEvidence(String authorizationNumber,OffsetDateTime authoriz
         }
         if(!children.isEmpty()&&!text.toString().isBlank())throw invalid();
         return new FiscalNode(qualified(element),Map.copyOf(attrs),children.isEmpty()?text.toString():null,List.copyOf(children));
+    }
+    /** Annex 26 printing uses the exact value retained in the authorized XML,
+     * not today's deployment provider configuration or a recomputed snapshot. */
+    private static String provider(Element receipt){
+        Element additional=null;
+        for(Node node=receipt.getFirstChild();node!=null;node=node.getNextSibling()){
+            if(node instanceof Element element&&name(element).equals("infoAdicional")){
+                if(additional!=null)throw invalid();
+                additional=element;
+            }
+        }
+        if(additional==null)return null;
+        String found=null;
+        for(Node node=additional.getFirstChild();node!=null;node=node.getNextSibling()){
+            if(node instanceof Element field&&name(field).equals("campoAdicional")&&"RUC Proveedor".equals(field.getAttribute("nombre"))){
+                if(found!=null)throw invalid();
+                found=field.getTextContent();
+                if(!found.matches("[0-9]{13}"))throw invalid();
+            }
+        }
+        return found;
     }
     private static String qualified(Node node){return Objects.toString(node.getNamespaceURI(),"")+"|"+name(node);}
     private static String name(Node node){return node.getLocalName()==null?node.getNodeName():node.getLocalName();}
