@@ -100,6 +100,66 @@ failures move the document to REVIEW_REQUIRED with a bounded review reason
 and without transmission. Technical transaction failures can still use the
 durable job retry budget; a persisted marker always survives that retry.
 
+## Terminal issuance failure and explicit local retry
+
+The technical failure budget (default `BILLING_JOB_MAX_FAILURES=5`) counts
+failed handler executions, not SRI transmissions. Recoverable failures leave
+the job queued with backoff; an expired lease is still recoverable. A job
+becoming FAILED (non-retryable) or EXHAUSTED uses the issuance
+`JobTerminalFailureHook` in the **same transaction** as the token-fenced
+terminal job update:
+
+| Persisted evidence | Terminal issuance decision |
+| --- | --- |
+| PROCESSING, before any reception marker | Keep the failed/exhausted job; record LOCAL_FAILURE with ISSUANCE_TECHNICAL_FAILED / ISSUANCE_TECHNICAL_EXHAUSTED, and transition to REVIEW_REQUIRED with worker history and event. |
+| PROCESSING with marker, or RECEIVED | Preserve the marker and any reception outcome; mark a marker-only outcome UNCERTAIN and enqueue/coalesce authorization lookup of the original key. No reception replay. |
+| Already REVIEW_REQUIRED or terminal | Preserve the newer decision; never reopen a completed automatic lookup budget. |
+
+The hook locks job -> document -> metadata and accepts only the still-owned
+token (expiry by itself does not discard a completed result). A failure to
+persist the review or lookup handoff rolls back the job update as well. The
+authorization workflow's own bounded budget handles uncertainty after the
+handoff; a technical failure alone is never a fiscal rejection.
+
+`POST /api/v1/documents/{id}/retry-issuance` is a writer/admin command,
+with no request body, for a document whose local issuance can be proven not
+to have reached the reception boundary. It returns HTTP 202 and the existing
+`{id,documentType,status,accessKey}` with its usual Location. It accepts:
+
+* REVIEW_REQUIRED with a previous FAILED or EXHAUSTED issuance job, or
+  a completed local preparation failure (LOCAL_FAILURE).
+* A legacy PROCESSING orphan with a FAILED/EXHAUSTED issuance job and no
+  outstanding issuance work.
+* A repeat request for an already restarted, outstanding unmarked issuance
+  cycle (QUEUED or PROCESSING), which returns the existing status.
+
+In all cases the metadata must exist, have no durable reception marker,
+and be in NOT_STARTED or LOCAL_FAILURE. A new cycle requires no outstanding
+issuance job. Even an expired CLAIMED job is outstanding. With a new retry,
+the local phase and active review diagnostic are reset, a new job with a
+fresh failure budget is inserted, and the document returns to QUEUED in
+one transaction. The previous jobs and transitions remain intact; the
+manual transition records the verified requesting actor, prior review
+reason if present, correlation and event. The original idempotency key,
+document ID, sequence, access key, fiscal snapshot, pinned certificate and
+any existing unsigned/signed XML are unchanged. Correct the local cause
+before requesting another cycle; this is not an edit or a way to replace
+fiscal bytes or select a different certificate.
+
+Concurrent commands serialize on the document. They only read existing
+issuance job statuses while holding the document lock; they never take an
+existing issuance job lock in reverse order. The outstanding-job uniqueness
+constraint remains the persistence backstop. Coalescing does not change the
+current job's due time, attempts or failure budget. Local cancellation still
+requires a never-claimed **original** issuance, not a retry that is QUEUED.
+
+Missing/foreign document: 404; missing command permission: 403; otherwise
+ineligible (including a marked, RECEIVED, terminal or initial active
+issuance): 409 `ISSUANCE_RETRY_NOT_ELIGIBLE`. Once the marker exists, only
+[authorization reconciliation](authorization-reconciliation.md) is safe.
+Ordinary replay of the original issuing endpoint with the same
+Idempotency-Key remains read-only and does not retry anything.
+
 ## Local verification
 
 ```sh
@@ -118,6 +178,12 @@ cancellation before claim, and process loss on both sides of reception.
 In the lost-response crash case, the responder observes exactly one
 transmitted receipt even after recovery and further worker ticks; the
 existing signed bytes and access key are unchanged and one lookup is queued.
+The issuance failure/retry tests also exercise five actual handler failures,
+FAILED versus EXHAUSTED, token fencing, atomic rollback of a failure or retry,
+legacy orphan recovery, concurrent authenticated retries on one fiscal
+identity, exact artifact reuse, and marked exhaustion both before a first
+network byte and after a lost reception reply. They check that ongoing
+lookup budgets coalesce and reviewed/authorized documents do not reopen.
 
 The production `XmlSigningPreparation` bridge now connects #13's FiscalXml
 and #14's FiscalSigner. It validates any recovered

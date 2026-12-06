@@ -22,6 +22,10 @@ public final class DocumentLifecycle {
         }
         if(state.terminal()) return noop(original); // duplicate, late or conflicting evidence never rewrites a terminal fact.
         if(signal==CLAIM) return state==QUEUED?apply(original,cmd,PROCESSING):noop(original);
+        // The issuance retry use case must first prove there is no reception
+        // marker or outstanding work; historical jobs must remain intact.
+        if(signal==RETRY_ISSUANCE)
+            return state==REVIEW_REQUIRED||state==PROCESSING?apply(original,cmd,QUEUED):invalid(original);
         if(state==QUEUED) return invalid(original);
         return switch(signal) {
             case RECEIPT_CONFIRMED -> state==RECEIVED?noop(original):apply(original,cmd,RECEIVED);

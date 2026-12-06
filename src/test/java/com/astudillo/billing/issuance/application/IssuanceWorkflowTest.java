@@ -251,6 +251,7 @@ class IssuanceWorkflowTest {
             }
             @Override public Uni<List<BillingJob>> claimDue(Set<JobKind> k,Instant n,Duration l,int b){throw new UnsupportedOperationException();}
             @Override public Uni<Optional<BillingJob>> findJob(UUID t,UUID id){throw new UnsupportedOperationException();}
+            @Override public Uni<Set<JobStatus>> issuanceStatuses(UUID t,UUID id){throw new UnsupportedOperationException();}
             @Override public Uni<Optional<BillingJob>> lockIssuanceJob(UUID t,UUID id){throw new UnsupportedOperationException();}
             @Override public Uni<Boolean> cancelUnclaimed(BillingJob j){throw new UnsupportedOperationException();}
             @Override public Uni<Boolean> isCurrentClaim(BillingJob j,Instant n){throw new UnsupportedOperationException();}
@@ -274,6 +275,249 @@ class IssuanceWorkflowTest {
         var accepted=accept(command("12.50"),key,validator());
         assertEquals("000000001",accepted.identity().sequence());
         run();
+    }
+
+    @Test void exhaustedIssuanceStopsPollingAndConcurrentManualRetriesKeepOneFiscalIdentity()throws Throwable{
+        String key="technical-exhaustion-"+UUID.randomUUID();
+        var accepted=accept(command("12.5"),key,validator());
+        String location="/api/v1/documents/"+accepted.identity().id(),route=location+"/retry-issuance";
+        String writer=OidcTokens.token(tenant,"billing-writer","valid"),admin=OidcTokens.token(tenant,"billing-admin","valid");
+        given().auth().oauth2(writer).post(route).then().statusCode(409).body("code",equalTo("ISSUANCE_RETRY_NOT_ELIGIBLE"));
+        preparation.beforeUnsigned=()->{throw new IllegalStateException("Synthetic transient local failure");};
+        for(int failure=1;failure<=5;failure++){
+            assertEquals(1,run().finalized());
+            var job=issuanceJob(accepted);
+            assertEquals(failure,job.failureCount());
+            if(failure<5){
+                assertEquals(JobStatus.QUEUED,job.status());assertEquals(PROCESSING,document(accepted).state());
+                assertNull(metadata(accepted).reviewReason());
+                clock.advance(Duration.between(clock.instant(),job.dueAt()));
+            }
+        }
+        var exhausted=issuanceJob(accepted);
+        assertEquals(JobStatus.EXHAUSTED,exhausted.status());assertEquals(FailureCategory.HANDLER_FAILURE,exhausted.lastFailure());
+        assertNull(exhausted.claimToken());assertNull(exhausted.leaseUntil());
+        assertEquals(REVIEW_REQUIRED,document(accepted).state());assertEquals(Phase.LOCAL_FAILURE,metadata(accepted).phase());
+        assertEquals(ReviewReason.ISSUANCE_TECHNICAL_EXHAUSTED,metadata(accepted).reviewReason());
+        assertFalse(metadata(accepted).receptionMayHaveStarted());
+        assertEquals(0,run().claimed());assertEquals(0,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
+        assertEquals(0,sri.receptions.get());
+        given().auth().oauth2(writer).get(location).then().statusCode(200).body("status",equalTo("REVIEW_REQUIRED"),
+                "reviewReason",equalTo("Technical issuance retry budget exhausted before reception."));
+        assertEquals(REVIEW_REQUIRED,accept(command("12.50"),key,validator()).state());
+        assertEquals(1,countJobs(accepted.identity().id(),ISSUANCE));
+        given().auth().oauth2(writer).post(location+"/reconcile").then().statusCode(409);
+        given().auth().oauth2(OidcTokens.token(tenant,"billing-reader","valid")).post(route).then().statusCode(403);
+        given().auth().oauth2(OidcTokens.token(other,"billing-writer","valid")).post(route).then().statusCode(404);
+        given().auth().oauth2(writer).post("/api/v1/documents/"+UUID.randomUUID()+"/retry-issuance").then().statusCode(404);
+
+        try(var executor=Executors.newFixedThreadPool(2)){
+            var start=new CountDownLatch(1);
+            var a=executor.submit(()->{start.await();return given().auth().oauth2(writer).post(route);});
+            var b=executor.submit(()->{start.await();return given().auth().oauth2(admin).post(route);});
+            start.countDown();
+            for(var response:List.of(a.get(20,TimeUnit.SECONDS),b.get(20,TimeUnit.SECONDS)))
+                response.then().statusCode(202).body("id",equalTo(accepted.identity().id().toString()),
+                        "accessKey",equalTo(accepted.identity().accessKey()),"status",equalTo("QUEUED"))
+                        .header("Location",endsWith(location));
+        }
+        var retried=outstandingIssuance(accepted);
+        assertNotEquals(exhausted.id(),retried.id());assertEquals(0,retried.attemptCount());assertEquals(0,retried.failureCount());
+        assertEquals(exhausted,lookupJob(exhausted.id()));assertEquals(2,countJobs(accepted.identity().id(),ISSUANCE));
+        given().auth().oauth2(writer).post(route).then().statusCode(202);
+        assertEquals(retried,outstandingIssuance(accepted));
+        // This is not a never-claimed initial issuance, even though queued again.
+        assertNotCancellable(writer,accepted);
+        var history=VertxContextSupport.subscribeAndAwait(()->documents.history(tenant,accepted.identity().id()));
+        assertEquals(List.of(QUEUED,PROCESSING,REVIEW_REQUIRED,QUEUED),history.stream().map(DocumentTransition::current).toList());
+        assertEquals("issuance-job:EXHAUSTED",history.get(2).source());
+        assertEquals("local-fixture-user",history.getLast().actor());
+        assertEquals("manual-issuance-retry:ISSUANCE_TECHNICAL_EXHAUSTED",history.getLast().source());
+        assertEquals(Phase.NOT_STARTED,metadata(accepted).phase());assertNull(metadata(accepted).reviewReason());
+        assertEquals(accepted.identity(),accept(command("12.5"),key,validator()).identity());
+        assertEquals(1,countTenantDocuments());
+        assertEquals(1,VertxContextSupport.subscribeAndAwait(()->sequences.read(accepted.identity().series())));
+
+        preparation.beforeUnsigned=null;
+        run();
+        var received=document(accepted);
+        assertEquals(RECEIVED,received.state());assertEquals(accepted.identity(),received.identity());assertEquals(accepted.snapshot(),received.snapshot());
+        assertEquals(certificate,metadata(accepted).certificateId());assertEquals(1,sri.receptions.get());
+        assertEquals(JobStatus.COMPLETED,lookupJob(retried.id()).status());
+        assertEquals(1,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
+        given().auth().oauth2(writer).post(route).then().statusCode(409);
+    }
+
+    @Test void staleIssuanceFailureCannotReviewNewOwnerAndFailedJobRetryReusesSignedBytes()throws Throwable{
+        var accepted=acceptNew();var old=claim(accepted);
+        byte[] signed=prepareAndStore(accepted,old),unsigned=artifact(accepted,UNSIGNED_XML);
+        clock.advance(LEASE.plusSeconds(1));
+        // An expired claim is still outstanding, not eligible for a manual retry.
+        assertEquals("ISSUANCE_RETRY_NOT_ELIGIBLE",assertThrows(UseCaseFailure.class,()->
+                VertxContextSupport.subscribeAndAwait(()->retryService().request(caller,accepted.identity().id()))).code());
+        var current=claim(accepted);
+        assertEquals(old.id(),current.id());assertNotEquals(old.claimToken(),current.claimToken());
+        assertFalse(terminalIssuanceFailure(old,true));
+        assertEquals(PROCESSING,document(accepted).state());assertEquals(Phase.NOT_STARTED,metadata(accepted).phase());
+        assertNull(metadata(accepted).reviewReason());assertEquals(current,issuanceJob(accepted));
+        assertTrue(terminalIssuanceFailure(current,false));
+        var failed=issuanceJob(accepted);
+        assertEquals(JobStatus.FAILED,failed.status());assertEquals(REVIEW_REQUIRED,document(accepted).state());
+        assertEquals(ReviewReason.ISSUANCE_TECHNICAL_FAILED,metadata(accepted).reviewReason());
+        var queued=VertxContextSupport.subscribeAndAwait(()->retryService().request(caller,accepted.identity().id()));
+        assertEquals(QUEUED,queued.state());assertEquals(accepted.identity(),queued.identity());
+        assertEquals(accepted.snapshot(),queued.snapshot());assertEquals(certificate,metadata(accepted).certificateId());
+        var fresh=claim(accepted);
+        assertNotEquals(failed.id(),fresh.id());assertEquals(1,fresh.attemptCount());assertEquals(0,fresh.failureCount());
+        assertEquals(PROCESSING,VertxContextSupport.subscribeAndAwait(()->retryService().request(caller,accepted.identity().id())).state());
+        assertFalse(terminalIssuanceFailure(current,true));assertEquals(failed,lookupJob(failed.id()));
+        assertEquals(IssuanceCoordinator.PermitKind.NO_OWNER,VertxContextSupport.subscribeAndAwait(()->coordinator.authorizeSend(current)).kind());
+        assertInstanceOf(JobHandler.Completed.class,VertxContextSupport.subscribeAndAwait(()->worker.handle(fresh)));
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->jobs.complete(fresh,clock.instant())));
+        assertEquals(RECEIVED,document(accepted).state());assertArrayEquals(unsigned,artifact(accepted,UNSIGNED_XML));
+        assertArrayEquals(signed,artifact(accepted,SIGNED_XML));assertArrayEquals(signed,sri.lastReceipt());
+        assertEquals(1,preparation.signCalls.get());assertEquals(1,preparation.unsignedCalls.get());
+        assertEquals(1,sri.receptions.get());assertEquals(fresh.claimToken(),metadata(accepted).receptionToken());
+        assertEquals(2,countJobs(accepted.identity().id(),ISSUANCE));
+    }
+
+    @Test void retryDoesNotLockOutstandingIssuanceInReverseOrderAndLaterAcceptsOwnedExhaustion()throws Throwable{
+        var accepted=acceptNew();var original=claim(accepted);
+        clock.advance(LEASE.plusSeconds(1)); // still owned, although eligible for reclaim
+        var jobLocked=new CountDownLatch(1);var releaseJob=new CompletableFuture<Void>();
+        var policy=new RetryPolicy(1,Duration.ofSeconds(5),Duration.ofMinutes(5));
+        try(var executor=Executors.newFixedThreadPool(2)){
+            var finalizing=executor.submit(()->awaitOnThread(()->tx.inTransaction(()->jobs.lockOwnedClaim(original)
+                    .chain(owned->{
+                        assertTrue(owned);
+                        return holdOnContext(owned,jobLocked,releaseJob);
+                    }).chain(()->jobs.fail(original,clock.instant(),FailureCategory.HANDLER_FAILURE,true,policy)))));
+            try{
+                assertTrue(jobLocked.await(10,TimeUnit.SECONDS));
+                // The worker owns the job lock and will next lock the
+                // document. The retry command must see outstanding work
+                // without waiting for that job lock while holding the document.
+                var requesting=executor.submit(()->awaitOnThread(()->retryService().request(caller,accepted.identity().id())));
+                var failure=assertThrows(ExecutionException.class,()->requesting.get(5,TimeUnit.SECONDS));
+                assertEquals("ISSUANCE_RETRY_NOT_ELIGIBLE",assertInstanceOf(UseCaseFailure.class,failure.getCause()).code());
+            }finally{releaseJob.complete(null);}
+            assertTrue(finalizing.get(15,TimeUnit.SECONDS));
+        }
+        assertEquals(REVIEW_REQUIRED,document(accepted).state());assertEquals(JobStatus.EXHAUSTED,issuanceJob(accepted).status());
+        assertEquals(QUEUED,VertxContextSupport.subscribeAndAwait(()->retryService().request(caller,accepted.identity().id())).state());
+        run();assertEquals(RECEIVED,document(accepted).state());assertEquals(1,sri.receptions.get());
+    }
+
+    @Test void localPreparationReviewAndLegacyUnmarkedOrphansCanBeRetriedExplicitly()throws Throwable{
+        var local=acceptNew();preparation.fail=true;run();
+        assertEquals(REVIEW_REQUIRED,document(local).state());assertEquals(JobStatus.COMPLETED,issuanceJob(local).status());
+        assertEquals(ReviewReason.INVALID_XML,metadata(local).reviewReason());
+        assertEquals(QUEUED,VertxContextSupport.subscribeAndAwait(()->retryService().request(caller,local.identity().id())).state());
+        preparation.fail=false;run();assertEquals(RECEIVED,document(local).state());
+        assertEquals(2,countJobs(local.identity().id(),ISSUANCE));
+
+        var legacy=acceptNew();var old=claim(legacy);
+        // Model a row left behind by the prior implementation: the durable
+        // terminal job update succeeded without a domain failure hook.
+        QuarkusMock.installMockForType(new IssuanceCoordinator(documents,issuance,jobs,artifacts,tx,clock){
+            @Override public Uni<Boolean> finalizeFailure(BillingJob job,Instant at,JobStatus status,FailureCategory category,
+                                                           java.util.function.Supplier<Uni<Boolean>> update){
+                return update.get();
+            }
+        },IssuanceCoordinator.class);
+        assertTrue(terminalIssuanceFailure(old,true));
+        QuarkusMock.installMockForType(coordinator,IssuanceCoordinator.class);
+        assertEquals(PROCESSING,document(legacy).state());assertEquals(JobStatus.EXHAUSTED,issuanceJob(legacy).status());
+        assertFalse(metadata(legacy).receptionMayHaveStarted());
+        assertEquals(QUEUED,VertxContextSupport.subscribeAndAwait(()->retryService().request(caller,legacy.identity().id())).state());
+        run();assertEquals(RECEIVED,document(legacy).state());assertEquals(2,countJobs(legacy.identity().id(),ISSUANCE));
+        assertEquals(2,sri.receptions.get());assertEquals(2,countTenantDocuments());
+    }
+
+    @Test void exhaustedMarkedIssuanceHandsOffToLookupEvenAfterLostReceptionResponse()throws Throwable{
+        var accepted=acceptNew();var original=claim(accepted);
+        byte[] signed=prepareAndStore(accepted,original);
+        assertEquals(IssuanceCoordinator.PermitKind.SEND,VertxContextSupport.subscribeAndAwait(()->coordinator.authorizeSend(original)).kind());
+        var marker=metadata(accepted);
+        // The receipt reached the simulator, but no local outcome transaction committed.
+        sri.mode.set(LoopbackSri.Mode.CLOSE_AFTER_REQUEST);
+        VertxContextSupport.subscribeAndAwait(()->sri.gateway.receive(SriEnvironment.TEST,accepted.identity().accessKey(),signed));
+        assertEquals(1,sri.receptions.get());assertEquals(0,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
+        forceTerminalRollback();
+        assertThrows(IllegalStateException.class,()->terminalIssuanceFailure(original,true));
+        assertEquals(original,issuanceJob(accepted));assertEquals(marker,metadata(accepted));
+        assertEquals(0,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
+        QuarkusMock.installMockForType(coordinator,IssuanceCoordinator.class);
+        assertTrue(terminalIssuanceFailure(original,true));
+        assertEquals(JobStatus.EXHAUSTED,issuanceJob(accepted).status());
+        assertEquals(PROCESSING,document(accepted).state());assertEquals(Phase.UNCERTAIN,metadata(accepted).phase());
+        assertEquals(marker.receptionStartedAt(),metadata(accepted).receptionStartedAt());assertEquals(marker.receptionToken(),metadata(accepted).receptionToken());
+        assertEquals(ReviewReason.RECOVERY_AFTER_MARKER,metadata(accepted).reviewReason());
+        assertEquals(1,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
+        String writer=OidcTokens.token(tenant,"billing-writer","valid");
+        given().auth().oauth2(writer).post("/api/v1/documents/"+accepted.identity().id()+"/retry-issuance").then().statusCode(409);
+        assertEquals(0,run().claimed());
+        sri.lookupResponse.set(key->authorizationReply(key,authorizationRecord("AUTORIZADO",accepted,signed)));
+        runLookup(accepted,DEFAULT_LOOKUP,5);
+        assertEquals(AUTHORIZED,document(accepted).state());assertEquals(1,sri.receptions.get());assertEquals(1,sri.lookups.get());
+        assertEquals(1,countJobs(accepted.identity().id(),ISSUANCE));assertArrayEquals(signed,artifact(accepted,SIGNED_XML));
+    }
+
+    @Test void exhaustionAfterMarkerCoalescesLookupAndDoesNotReopenReviewedOrAuthorizedDocuments()throws Throwable{
+        var accepted=acceptNew();var original=claim(accepted);byte[] signed=prepareAndStore(accepted,original);
+        assertEquals(IssuanceCoordinator.PermitKind.SEND,VertxContextSupport.subscribeAndAwait(()->coordinator.authorizeSend(original)).kind());
+        // Marker committed, even though the worker did not transmit.
+        VertxContextSupport.subscribeAndAwait(()->lookupCoordinator(DEFAULT_LOOKUP).request(caller,accepted.identity().id()));
+        sri.lookupResponse.set(key->authorizationReply(key));
+        var policy=new LookupPolicy(2,Duration.ofHours(1),Duration.ofSeconds(2),Duration.ofSeconds(2));
+        runLookup(accepted,policy,5);var lookup=outstandingLookup(accepted);var progress=cycle(lastLookupClaim.get());
+        assertTrue(terminalIssuanceFailure(original,true));
+        assertEquals(lookup,outstandingLookup(accepted));assertEquals(progress,cycle(lastLookupClaim.get()));
+        assertEquals(1,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
+        assertEquals(0,sri.receptions.get());
+        clock.advance(Duration.ofSeconds(2));runLookup(accepted,policy,5);
+        assertEquals(REVIEW_REQUIRED,document(accepted).state());
+        given().auth().oauth2(OidcTokens.token(tenant,"billing-writer","valid"))
+                .post("/api/v1/documents/"+accepted.identity().id()+"/retry-issuance").then().statusCode(409);
+        assertEquals(1,countJobs(accepted.identity().id(),AUTHORIZATION_LOOKUP));
+
+        var reviewed=acceptNew();var reviewClaim=claim(reviewed);prepareAndStore(reviewed,reviewClaim);
+        assertEquals(IssuanceCoordinator.PermitKind.SEND,VertxContextSupport.subscribeAndAwait(()->coordinator.authorizeSend(reviewClaim)).kind());
+        VertxContextSupport.subscribeAndAwait(()->lookupCoordinator(DEFAULT_LOOKUP).request(caller,reviewed.identity().id()));
+        runLookup(reviewed,new LookupPolicy(1,Duration.ofHours(1),Duration.ofSeconds(2),Duration.ofSeconds(2)),5);
+        var reviewedState=document(reviewed);assertEquals(REVIEW_REQUIRED,reviewedState.state());
+        assertTrue(terminalIssuanceFailure(reviewClaim,true));
+        assertEquals(reviewedState,document(reviewed));assertEquals(1,countJobs(reviewed.identity().id(),AUTHORIZATION_LOOKUP));
+
+        var finalDoc=acceptNew();var finalClaim=claim(finalDoc);byte[] finalSigned=prepareAndStore(finalDoc,finalClaim);
+        assertEquals(IssuanceCoordinator.PermitKind.SEND,VertxContextSupport.subscribeAndAwait(()->coordinator.authorizeSend(finalClaim)).kind());
+        var receipt=VertxContextSupport.subscribeAndAwait(()->sri.gateway.receive(SriEnvironment.TEST,finalDoc.identity().accessKey(),finalSigned));
+        assertTrue(VertxContextSupport.subscribeAndAwait(()->coordinator.applyReception(finalClaim,receipt)));
+        sri.lookupResponse.set(key->authorizationReply(key,authorizationRecord("AUTORIZADO",finalDoc,finalSigned)));
+        runLookup(finalDoc,DEFAULT_LOOKUP,5);var authorized=document(finalDoc);assertEquals(AUTHORIZED,authorized.state());
+        assertTrue(terminalIssuanceFailure(finalClaim,true));
+        assertEquals(authorized,document(finalDoc));assertEquals(1,countJobs(finalDoc.identity().id(),AUTHORIZATION_LOOKUP));
+        assertEquals(1,sri.receptions.get());assertArrayEquals(signed,artifact(accepted,SIGNED_XML));
+    }
+
+    @Test void terminalIssuanceAndManualRetryRollBackTheirJobMetadataAndHistoryTogether()throws Throwable{
+        var accepted=acceptNew();var original=claim(accepted);
+        forceTerminalRollback();
+        assertThrows(IllegalStateException.class,()->terminalIssuanceFailure(original,true));
+        assertEquals(original,issuanceJob(accepted));assertEquals(PROCESSING,document(accepted).state());
+        assertEquals(Phase.NOT_STARTED,metadata(accepted).phase());assertNull(metadata(accepted).reviewReason());
+        assertEquals(2,countTenantRows("billing.document_transitions"));assertEquals(2,countTenantRows("billing.document_events"));
+        QuarkusMock.installMockForType(coordinator,IssuanceCoordinator.class);
+        assertTrue(terminalIssuanceFailure(original,true));
+        var review=document(accepted);var reviewMeta=metadata(accepted);var exhausted=issuanceJob(accepted);
+        assertEquals(REVIEW_REQUIRED,review.state());assertEquals(JobStatus.EXHAUSTED,exhausted.status());
+        var failing=new IssuanceRetryService(failAfterTransition(),issuance,jobs,tx,clock);
+        assertThrows(IllegalStateException.class,()->VertxContextSupport.subscribeAndAwait(()->failing.request(caller,accepted.identity().id())));
+        assertEquals(review,document(accepted));assertEquals(reviewMeta,metadata(accepted));assertEquals(exhausted,issuanceJob(accepted));
+        assertEquals(1,countJobs(accepted.identity().id(),ISSUANCE));
+        assertEquals(3,countTenantRows("billing.document_transitions"));assertEquals(3,countTenantRows("billing.document_events"));
+        VertxContextSupport.subscribeAndAwait(()->retryService().request(caller,accepted.identity().id()));
+        run();assertEquals(RECEIVED,document(accepted).state());assertEquals(1,sri.receptions.get());
     }
 
     @Test void incompatibleFiscalIssuerRucIsRejectedBeforeNumberOrEnqueue()throws Throwable {
@@ -684,18 +928,7 @@ class IssuanceWorkflowTest {
         String record=authorizationRecord("AUTORIZADO",accepted,artifact(accepted,SIGNED_XML));
         sri.lookupResponse.set(key->authorizationReply(key,record));
         var response=VertxContextSupport.subscribeAndAwait(()->sri.gateway.authorize(SriEnvironment.TEST,accepted.identity().accessKey()));
-        DocumentRepository failAfterTransition=new DocumentRepository(){
-            @Override public Uni<FiscalDocument> insert(FiscalDocument doc,String actor,String source){return documents.insert(doc,actor,source);}
-            @Override public Uni<Optional<FiscalDocument>> findDocument(UUID t,UUID id){return documents.findDocument(t,id);}
-            @Override public Uni<List<DocumentSummary>> search(UUID t,DocumentSearch filters,int limit){return documents.search(t,filters,limit);}
-            @Override public Uni<Optional<FiscalDocument>> lockDocument(UUID t,UUID id){return documents.lockDocument(t,id);}
-            @Override public Uni<Optional<FiscalDocument>> lockDocumentInStates(UUID t,UUID id,Set<DocumentState> states){return documents.lockDocumentInStates(t,id,states);}
-            @Override public Uni<TransitionResult> transition(UUID t,UUID id,long version,DocumentState state,TransitionCommand command){
-                return documents.transition(t,id,version,state,command).chain(result->Uni.createFrom().failure(new IllegalStateException("rollback fixture")));
-            }
-            @Override public Uni<List<DocumentTransition>> history(UUID t,UUID id){return documents.history(t,id);}
-        };
-        var failing=new AuthorizationLookupCoordinator(failAfterTransition,issuance,jobs,lookupProgress,artifacts,tx,clock,DEFAULT_LOOKUP);
+        var failing=new AuthorizationLookupCoordinator(failAfterTransition(),issuance,jobs,lookupProgress,artifacts,tx,clock,DEFAULT_LOOKUP);
         assertThrows(IllegalStateException.class,()->VertxContextSupport.subscribeAndAwait(()->failing.apply(claim,response)));
         assertEquals(RECEIVED,document(accepted).state());assertEquals(0,authorizedArtifactCount(accepted));
         assertEquals(0,countJobs(accepted.identity().id(),RIDE_RENDER));
@@ -713,6 +946,20 @@ class IssuanceWorkflowTest {
         assertEquals(REVIEW_REQUIRED,document(inconsistent).state());assertEquals(Outcome.ARTIFACT_CONFLICT,cycle(lastLookupClaim.get()).lastOutcome());
         assertArrayEquals(original,artifact(inconsistent,AUTHORIZED_XML));assertEquals(1,authorizedArtifactCount(inconsistent));
         assertEquals(2,sri.receptions.get());assertEquals(2,sri.lookups.get());
+    }
+
+    private DocumentRepository failAfterTransition(){
+        return new DocumentRepository(){
+            @Override public Uni<FiscalDocument> insert(FiscalDocument doc,String actor,String source){return documents.insert(doc,actor,source);}
+            @Override public Uni<Optional<FiscalDocument>> findDocument(UUID t,UUID id){return documents.findDocument(t,id);}
+            @Override public Uni<List<DocumentSummary>> search(UUID t,DocumentSearch filters,int limit){return documents.search(t,filters,limit);}
+            @Override public Uni<Optional<FiscalDocument>> lockDocument(UUID t,UUID id){return documents.lockDocument(t,id);}
+            @Override public Uni<Optional<FiscalDocument>> lockDocumentInStates(UUID t,UUID id,Set<DocumentState> states){return documents.lockDocumentInStates(t,id,states);}
+            @Override public Uni<TransitionResult> transition(UUID t,UUID id,long version,DocumentState state,TransitionCommand command){
+                return documents.transition(t,id,version,state,command).chain(result->Uni.createFrom().failure(new IllegalStateException("rollback fixture")));
+            }
+            @Override public Uni<List<DocumentTransition>> history(UUID t,UUID id){return documents.history(t,id);}
+        };
     }
 
     private FiscalDocument receivedDocument()throws Throwable{
@@ -1970,6 +2217,26 @@ class IssuanceWorkflowTest {
                 session.createNativeQuery("select id from billing.billing_jobs where tenant_id=:tenant and document_id=:doc and kind='ISSUANCE'",UUID.class)
                         .setParameter("tenant",tenant).setParameter("doc",doc.identity().id()).getSingleResult())));
         return VertxContextSupport.subscribeAndAwait(()->jobs.findJob(tenant,id)).orElseThrow();
+    }
+    private BillingJob outstandingIssuance(FiscalDocument doc)throws Throwable{
+        UUID id=VertxContextSupport.subscribeAndAwait(()->Panache.withSession(()->Panache.getSession().chain(session->
+                session.createNativeQuery("select id from billing.billing_jobs where tenant_id=:tenant and document_id=:doc and kind='ISSUANCE' and status in ('QUEUED','CLAIMED')",UUID.class)
+                        .setParameter("tenant",tenant).setParameter("doc",doc.identity().id()).getSingleResult())));
+        return lookupJob(id);
+    }
+    private IssuanceRetryService retryService(){return new IssuanceRetryService(documents,issuance,jobs,tx,clock);}
+    private boolean terminalIssuanceFailure(BillingJob job,boolean retryable)throws Throwable{
+        return VertxContextSupport.subscribeAndAwait(()->jobs.fail(job,clock.instant(),FailureCategory.HANDLER_FAILURE,retryable,
+                new RetryPolicy(1,Duration.ofSeconds(5),Duration.ofMinutes(5))));
+    }
+    private void forceTerminalRollback(){
+        QuarkusMock.installMockForType(new IssuanceCoordinator(documents,issuance,jobs,artifacts,tx,clock){
+            @Override public Uni<Boolean> finalizeFailure(BillingJob job,Instant at,JobStatus status,FailureCategory category,
+                                                           java.util.function.Supplier<Uni<Boolean>> update){
+                return super.finalizeFailure(job,at,status,category,update)
+                        .chain(won->Uni.createFrom().failure(new IllegalStateException("rollback terminal issuance fixture")));
+            }
+        },IssuanceCoordinator.class);
     }
 
     static final class MutableClock extends Clock {

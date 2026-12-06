@@ -351,12 +351,12 @@ identity, state and event instants are separate typed columns.
 
 | Public state | Meaning |
 | --- | --- |
-| QUEUED | Accepted, not yet claimed |
-| PROCESSING | Claimed for processing |
+| QUEUED | Accepted or explicitly retried; waiting to be claimed |
+| PROCESSING | Claimed for processing, backing off or awaiting lookup of an uncertain reception |
 | RECEIVED | Positive SRI reception (RECIBIDA) |
 | AUTHORIZED | Matching definitive AUTORIZADO evidence; number and date present |
 | REJECTED | Explicit definitive refusal (such as NO AUTORIZADO), not transport failure |
-| REVIEW_REQUIRED | Exhausted or uncertain outcome; reconcile by access key |
+| REVIEW_REQUIRED | Exhausted or uncertain outcome; safe local retry before reception, reconciliation after a possible reception |
 | CANCELLED | Local cancellation before claiming, not SRI annulment |
 
 A state transition and its evidence event are persisted together with version,
@@ -457,6 +457,10 @@ claim transitions eligible documents in the same short transaction and uses
 a claim-token check before authorizing transmission. A handler may not promise
 exactly-once external effects merely from a lease; the durable reception
 marker and review/reconciliation decisions are workflow responsibilities.
+Terminal technical issuance failure and its document decision share one
+transaction: before the reception marker the document requires review;
+after the marker the original key is handed to authorization lookup
+without resending. A completed review cycle is not automatically reopened.
 
 Run `./gradlew test --tests '*DocumentRepositoryTest' --console=plain` for
 actual concurrent claims, deterministic expiry/recovery and stale tokens,
@@ -468,7 +472,7 @@ that reclaims and finalizes before the old worker returns.
 
 ## Billing workflows
 
-Every issuance route requires a writer/admin bearer token and an
+Every initial issuance route requires a writer/admin bearer token and an
 `Idempotency-Key`. The body is an English typed business request, not XML,
 an issuer RUC override, a tenant override or an official access key.
 OpenAPI at `/q/openapi` is the HTTP contract.
@@ -494,8 +498,11 @@ GET `/api/v1/documents/{id}` reads details, original SRI messages and local
 review reason. The tenant-scoped artifact routes provide exact signed XML,
 authorization wrapper and RIDE (404 until available). Reads never send SOAP.
 POST `/{id}/cancel` under the documents collection is local cancellation
-only before the first claim; POST `/{id}/reconcile` is authorization lookup
-only, never resubmission. See [queries](docs/document-queries.md),
+only before the first-ever claim. POST `/{id}/retry-issuance` starts a new
+job on the same document after unmarked local/technical issuance failure;
+concurrent requests for outstanding retry work coalesce. POST
+`/{id}/reconcile` is authorization lookup only, never resubmission. See
+[issuance recovery](docs/issuance-recovery.md), [queries](docs/document-queries.md),
 [cancellation](docs/local-cancellation.md), and [RIDE](docs/ride-rendering.md).
 
 HTTP 400/401/403/404/409/413/422/503 errors use problem details. A successful

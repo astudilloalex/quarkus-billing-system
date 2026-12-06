@@ -7,6 +7,7 @@ import com.astudillo.billing.document.domain.*;
 import com.astudillo.billing.issuance.domain.*;
 import com.astudillo.billing.issuance.domain.IssuanceMetadata.*;
 import com.astudillo.billing.job.application.JobRepository;
+import com.astudillo.billing.job.application.JobTerminalFailureHook;
 import com.astudillo.billing.job.domain.*;
 import com.astudillo.billing.shared.application.TransactionRunner;
 import com.astudillo.billing.sri.application.SriGateway.ReceptionOutcome;
@@ -15,10 +16,11 @@ import jakarta.enterprise.context.ApplicationScoped;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import java.util.function.Supplier;
 
 /** Short fenced transactions for local artifact storage, reception permission and outcomes. */
 @ApplicationScoped
-public class IssuanceCoordinator {
+public class IssuanceCoordinator implements JobTerminalFailureHook {
     public record Work(FiscalDocument document,IssuanceMetadata metadata){}
     public enum PermitKind { SEND, ALREADY_MARKED, NO_OWNER, NOT_ELIGIBLE }
     public record Permit(PermitKind kind,byte[] signedBytes){
@@ -105,11 +107,18 @@ public class IssuanceCoordinator {
             if(work.document().state().terminal()||work.document().state()==DocumentState.REVIEW_REQUIRED)
                 return Uni.createFrom().item(true);
             if(!work.metadata().receptionMayHaveStarted())return Uni.createFrom().item(false);
-            Uni<Boolean> recorded=work.metadata().phase()==Phase.MARKED?
-                    issuance.recordOutcome(job.tenantId(),job.documentId(),work.metadata().receptionToken(),Phase.UNCERTAIN,
-                            ReviewReason.RECOVERY_AFTER_MARKER,List.of(),now()):Uni.createFrom().item(true);
-            return recorded.chain(ok->ok?enqueueLookup(work.document()).replaceWith(true):Uni.createFrom().item(false));
+            return handoffToLookup(work,now());
         }));
+    }
+
+    private Uni<Boolean> handoffToLookup(Work work,Instant at){
+        var meta=work.metadata();
+        Uni<Boolean> recorded=meta.phase()==Phase.MARKED?
+                issuance.recordOutcome(meta.tenantId(),meta.documentId(),meta.receptionToken(),Phase.UNCERTAIN,
+                        ReviewReason.RECOVERY_AFTER_MARKER,List.of(),at):Uni.createFrom().item(true);
+        // An outstanding lookup is coalesced without changing its due time
+        // or budget. Callers exclude reviewed and terminal documents.
+        return recorded.chain(ok->ok?enqueueLookup(work.document(),at).replaceWith(true):Uni.createFrom().item(false));
     }
 
     /**
@@ -158,6 +167,38 @@ public class IssuanceCoordinator {
         }));
     }
 
+    @Override public JobKind kind(){return JobKind.ISSUANCE;}
+
+    /** No terminal issuance job may strand a live document without work or review. */
+    @Override public Uni<Boolean> finalizeFailure(BillingJob job,Instant at,JobStatus status,FailureCategory category,
+                                                 Supplier<Uni<Boolean>> fencedUpdate){
+        Instant failureAt=at.truncatedTo(ChronoUnit.MICROS);
+        // The caller owns the job-finalization transaction. Keep job ->
+        // document -> issuance metadata, including when the lease expired
+        // but the token was not replaced. A superseded token changes nothing.
+        return jobs.lockOwnedClaim(job).chain(owned->{
+            if(!owned)return Uni.createFrom().item(false);
+            return lockWork(job).chain(found->fencedUpdate.get().chain(won->{
+                if(!won||found.isEmpty())return Uni.createFrom().item(won);
+                var work=found.get();var document=work.document();
+                if(document.state()!=DocumentState.PROCESSING&&document.state()!=DocumentState.RECEIVED)
+                    return Uni.createFrom().item(true); // terminal or already reviewed: never reopen a lookup budget
+                if(work.metadata().receptionMayHaveStarted()||document.state()==DocumentState.RECEIVED)
+                    return handoffToLookup(work,failureAt).invoke(IssuanceCoordinator::requireRecorded);
+                var reason=status==JobStatus.EXHAUSTED?ReviewReason.ISSUANCE_TECHNICAL_EXHAUSTED:
+                        ReviewReason.ISSUANCE_TECHNICAL_FAILED;
+                return issuance.recordOutcome(job.tenantId(),job.documentId(),null,Phase.LOCAL_FAILURE,reason,List.of(),failureAt)
+                        .invoke(IssuanceCoordinator::requireRecorded)
+                        .chain(()->transition(document,TransitionCommand.Signal.EXHAUSTED_OR_AMBIGUOUS,List.of(),
+                                "issuance-job:"+status.name(),failureAt)).replaceWith(true);
+            }));
+        });
+    }
+
+    private static void requireRecorded(boolean recorded){
+        if(!recorded)throw new IllegalStateException("Issuance terminal outcome could not be committed.");
+    }
+
     private Uni<Optional<Work>> lockCurrent(BillingJob job){
         return jobs.lockCurrentClaim(job,now()).chain(locked->locked?lockWork(job).chain(found->
                 jobs.isCurrentClaim(job,now()).map(stillCurrent->stillCurrent?found:Optional.empty())):
@@ -174,9 +215,12 @@ public class IssuanceCoordinator {
                 !work.metadata().receptionMayHaveStarted();
     }
     private Uni<Void> transition(FiscalDocument document,TransitionCommand.Signal signal,List<SriMessage> messages,String source){
+        return transition(document,signal,messages,source,now());
+    }
+    private Uni<Void> transition(FiscalDocument document,TransitionCommand.Signal signal,List<SriMessage> messages,String source,Instant at){
         String key=signal==TransitionCommand.Signal.RECEIPT_CONFIRMED||signal==TransitionCommand.Signal.DEFINITIVE_REFUSAL?
                 document.identity().accessKey():null;
-        var command=new TransitionCommand(signal,key,null,messages,"billing-worker",source,now());
+        var command=new TransitionCommand(signal,key,null,messages,"billing-worker",source,at);
         return documents.transition(document.identity().series().tenantId(),document.identity().id(),document.version(),
                 document.state(),command).invoke(result->{
             if(result.outcome()!=DocumentRepository.Outcome.APPLIED&&result.outcome()!=DocumentRepository.Outcome.NO_OP)
@@ -184,8 +228,11 @@ public class IssuanceCoordinator {
         }).replaceWithVoid();
     }
     private Uni<UUID> enqueueLookup(FiscalDocument document){
+        return enqueueLookup(document,now());
+    }
+    private Uni<UUID> enqueueLookup(FiscalDocument document,Instant at){
         return jobs.enqueue(document.identity().series().tenantId(),document.identity().id(),JobKind.AUTHORIZATION_LOOKUP,
-                document.identity().accessKey(),now());
+                document.identity().accessKey(),at);
     }
     private Instant now(){return clock.instant().truncatedTo(ChronoUnit.MICROS);}
 }

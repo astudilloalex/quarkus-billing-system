@@ -81,7 +81,16 @@ even if reception may have happened; it does not create a new reception.
    JOB_ATTEMPT, SRI_OUTCOME and JOB_OUTCOME by correlation/job UUID.
    Do not resend a receipt when the durable marker says reception may
    have started. Use authorized reconciliation for uncertain work.
-4. For local RIDE failures, inspect its own job status/attempts; never
+4. For terminal issuance failure, inspect the document status, local review
+   reason and the scoped issuance job's last failure/state. Before the
+   reception marker it should be REVIEW_REQUIRED; after it, authorization
+   lookup should be outstanding or the document already decided/reviewed.
+   For a historical PROCESSING orphan, verify no outstanding job remains.
+   Correct the local cause and use `POST /api/v1/documents/{id}/retry-issuance`
+   only for a proven unmarked failed issuance; use `/reconcile` for possible
+   reception. Never reset the marker, edit persisted fiscal bytes or change
+   terminal job rows to reactivate them. See [issuance recovery](issuance-recovery.md).
+5. For local RIDE failures, inspect its own job status/attempts; never
    repeat reception or lookup just to rebuild a PDF. Webhook attempts have
    their own delivery page and do not change the fiscal state.
 

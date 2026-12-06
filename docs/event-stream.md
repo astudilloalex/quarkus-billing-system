@@ -48,6 +48,9 @@ verified JWT reaches exp, even if the connection is idle; authenticate and
 resume with a refreshed token. The client should persist the last successfully
 processed event ID and deduplicate by eventId across reconnects. Delivery is
 not an exactly-once client-side guarantee.
+A successful explicit unmarked issuance retry transitions the existing
+document back to QUEUED; it may emit another document.queued and subsequent
+document.processing event for the same document ID, not a new fiscal document.
 
 ## Durable ordering, retention and resource bounds
 

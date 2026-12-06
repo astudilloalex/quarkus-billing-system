@@ -40,6 +40,7 @@ class DocumentLifecycleTest {
             new Case(PROCESSING,RECEIPT_CONFIRMED,RECEIVED),new Case(PROCESSING,DEFINITIVE_REFUSAL,REJECTED),
             new Case(PROCESSING,EXHAUSTED_OR_AMBIGUOUS,REVIEW_REQUIRED),new Case(PROCESSING,AUTHORIZATION_CONFIRMED,AUTHORIZED),
             new Case(RECEIVED,DEFINITIVE_REFUSAL,REJECTED),new Case(RECEIVED,EXHAUSTED_OR_AMBIGUOUS,REVIEW_REQUIRED),
+            new Case(REVIEW_REQUIRED,RETRY_ISSUANCE,QUEUED),new Case(PROCESSING,RETRY_ISSUANCE,QUEUED),
             new Case(RECEIVED,AUTHORIZATION_CONFIRMED,AUTHORIZED),new Case(REVIEW_REQUIRED,RECEIPT_CONFIRMED,RECEIVED),
             new Case(REVIEW_REQUIRED,DEFINITIVE_REFUSAL,REJECTED),new Case(REVIEW_REQUIRED,AUTHORIZATION_CONFIRMED,AUTHORIZED))) {
             var d=fixture(c.before); var result=DocumentLifecycle.evaluate(d,cmd(d,c.signal));
@@ -47,6 +48,7 @@ class DocumentLifecycleTest {
             assertEquals(c.after,result.document().state()); assertEquals(d.version()+1,result.document().version());
             assertEquals(c.after==AUTHORIZED?AUTH:null,result.document().authorization());
             assertEquals(d.snapshot(),result.document().snapshot());
+            assertEquals(d.identity(),result.document().identity());
         }
     }
 
@@ -54,7 +56,7 @@ class DocumentLifecycleTest {
     void duplicatesLateResultsAndNoEvidenceDoNotMoveState() {
         for(var state:List.of(AUTHORIZED,REJECTED,CANCELLED)) {
             var d=fixture(state);
-            for(var signal:List.of(RECEIPT_CONFIRMED,AUTHORIZATION_CONFIRMED,DEFINITIVE_REFUSAL,NO_NEW_EVIDENCE,CLAIM)) {
+            for(var signal:List.of(RECEIPT_CONFIRMED,AUTHORIZATION_CONFIRMED,DEFINITIVE_REFUSAL,NO_NEW_EVIDENCE,CLAIM,RETRY_ISSUANCE)) {
                 var decision=DocumentLifecycle.evaluate(d,cmd(d,signal));
                 assertEquals(DocumentLifecycle.DecisionKind.NO_OP,decision.kind()); assertEquals(d,decision.document());
             }
@@ -63,6 +65,9 @@ class DocumentLifecycleTest {
         assertEquals(DocumentLifecycle.DecisionKind.NO_OP,DocumentLifecycle.evaluate(received,cmd(received,RECEIPT_CONFIRMED)).kind());
         assertEquals(DocumentLifecycle.DecisionKind.NO_OP,DocumentLifecycle.evaluate(received,cmd(received,NO_NEW_EVIDENCE)).kind());
         assertEquals(DocumentLifecycle.DecisionKind.INVALID,DocumentLifecycle.evaluate(received,cmd(received,CANCEL_LOCAL)).kind());
+        assertEquals(DocumentLifecycle.DecisionKind.INVALID,DocumentLifecycle.evaluate(received,cmd(received,RETRY_ISSUANCE)).kind());
+        var queued=fixture(QUEUED);
+        assertEquals(DocumentLifecycle.DecisionKind.INVALID,DocumentLifecycle.evaluate(queued,cmd(queued,RETRY_ISSUANCE)).kind());
         var processing=fixture(PROCESSING);
         assertEquals(DocumentLifecycle.DecisionKind.INVALID,DocumentLifecycle.evaluate(processing,cmd(processing,CANCEL_LOCAL)).kind());
         assertEquals(DocumentLifecycle.DecisionKind.INVALID,DocumentLifecycle.evaluate(processing,

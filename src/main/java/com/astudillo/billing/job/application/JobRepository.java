@@ -11,7 +11,9 @@ public interface JobRepository {
     /** The claim transaction commits before the subscriber sees the leased work. */
     Uni<List<BillingJob>> claimDue(Set<JobKind> kinds,Instant now,Duration lease,int batch);
     Uni<Optional<BillingJob>> findJob(UUID tenant,UUID id);
-    /** Lock the initial scoped issuance job in the caller transaction, BEFORE the document lock. */
+    /** Non-locking snapshot of the scoped issuance job history, including outstanding attempts. */
+    Uni<Set<JobStatus>> issuanceStatuses(UUID tenant,UUID document);
+    /** Lock the scoped original issuance job before the document; a retried document is not locally cancellable. */
     Uni<Optional<BillingJob>> lockIssuanceJob(UUID tenant,UUID document);
     /** Retire a never-claimed issuance job inside the caller-owned cancellation transaction. */
     Uni<Boolean> cancelUnclaimed(BillingJob job);
