@@ -1,0 +1,7 @@
+.gradle/
+build/
+.quarkus/
+.idea/
+*.iml
+.env
+.local-billing/

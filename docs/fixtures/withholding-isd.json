@@ -1,0 +1,58 @@
+{
+  "issuerId": "00000000-0000-4000-8000-000000000010",
+  "emissionPointId": "00000000-0000-4000-8000-000000000012",
+  "issueDate": "2026-08-10",
+  "withheldParty": {
+    "identificationTypeCode": "04",
+    "identificationNumber": "0100000000001",
+    "legalName": "Synthetic importer ordering the transfer"
+  },
+  "fiscalPeriod": "2026-08",
+  "relatedParty": false,
+  "supportingDocuments": [
+    {
+      "supportCode": "02",
+      "typeCode": "15",
+      "number": "001-002-000000321",
+      "issueDate": "2026-08-01",
+      "subtotal": 1000,
+      "total": 1000,
+      "paymentLocationCode": "02",
+      "paymentMethodCode": "20",
+      "taxes": [
+        {
+          "taxCode": "2",
+          "rateCode": "0",
+          "taxableBase": 1000,
+          "rate": 0,
+          "amount": 0
+        }
+      ],
+      "withholdings": [
+        {
+          "taxTypeCode": "6",
+          "withholdingCode": "4586",
+          "taxableBase": 1000,
+          "rate": 2.5,
+          "amount": 25,
+          "outflow": {
+            "operation": "PRODUCTIVE_IMPORT",
+            "grossAmount": 1000,
+            "exemptAmount": 0,
+            "reference": "Synthetic customs declaration",
+            "tariffSubheading": "0105110010",
+            "orderingPartyIdentification": "0100000000001"
+          }
+        }
+      ],
+      "paymentDate": "2026-08-09",
+      "foreignPayment": {
+        "regimeCode": "01",
+        "countryCode": "331",
+        "treatyApplies": false,
+        "subjectToIncomeWithholding": false,
+        "preferentialRegime": false
+      }
+    }
+  ]
+}

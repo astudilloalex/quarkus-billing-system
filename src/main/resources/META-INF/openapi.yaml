@@ -1,0 +1,1301 @@
+openapi: 3.1.0
+info:
+  title: Quarkus Billing API
+  version: 1.0.0
+  description: English business API under /api/v1. UUIDs use strings, timestamps use explicit UTC instants, and SRI XML and SOAP retain their official vocabulary.
+paths:
+  /api/v1/issuers:
+    post:
+      summary: Register an issuer for the authenticated tenant
+      description: Requires billing-admin. Ownership, ID, status and timestamps are assigned by the server.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/IssuerCreate'}
+            example: {taxId: '0190000000001', legalName: Demo Issuer, headOfficeAddress: Cuenca, environment: TEST}
+      responses:
+        '201':
+          description: Issuer registered.
+          headers:
+            Location: {schema: {type: string, format: uri}, description: URL of the registered issuer.}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/IssuerView'}}
+        '401': {description: Authentication required.}
+        '403': {description: Insufficient permission.}
+        '409':
+          description: Tax ID already registered for this tenant.
+          content:
+            application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+    get:
+      summary: List issuers owned by the authenticated tenant
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: cursor, in: query, schema: {type: string, format: uuid}, description: Last UUID from the previous page.}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - {name: status, in: query, schema: {type: string, enum: [ACTIVE, INACTIVE], default: ACTIVE}}
+      responses:
+        '200':
+          description: Issuers sorted by UUID; null nextCursor on the final page.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/IssuerList'}}
+  /api/v1/issuers/{issuerId}:
+    parameters:
+      - {name: issuerId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      summary: Read an issuer within the authenticated tenant
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Issuer configuration including inactive records.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/IssuerView'}}
+        '404':
+          description: Missing or foreign issuer.
+          content:
+            application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
+    patch:
+      summary: Update an issuer configuration or softly deactivate it
+      description: Requires billing-admin. Omitted members are unchanged. Nullable strings may be explicitly cleared; ID, tax ID and tenant cannot be changed.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/IssuerPatch'}
+            example: {tradeName: Demo Store, status: INACTIVE}
+      responses:
+        '200':
+          description: Updated configuration.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/IssuerView'}}
+        '403': {description: Insufficient permission.}
+        '404':
+          description: Missing or foreign issuer.
+          content:
+            application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+  /api/v1/invoices:
+    post:
+      summary: Accept a sales invoice for issuance
+      description: Writer or admin. The server allocates the fiscal identity; the required idempotency key replays the original document. Only VAT classifications supported by the dated catalog are accepted; payments equal the calculated total.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: Prefer, in: header, schema: {type: string, example: 'wait=5'}, description: Optional bounded wait of at most five seconds.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InvoiceRequest'}
+            example:
+              issuerId: '00000000-0000-4000-8000-000000000010'
+              emissionPointId: '00000000-0000-4000-8000-000000000012'
+              issueDate: '2025-02-07'
+              buyer: {identificationTypeCode: '05', identificationNumber: '0100000000', legalName: Synthetic Buyer}
+              lines:
+                - productCode: BOOK-01
+                  description: Printed book
+                  quantity: 2
+                  unitPrice: 12.50
+                  discount: 1.00
+                  taxes: [{taxCode: '2', rateCode: '0', rate: 0, taxableBase: 24.00, amount: 0.00}]
+              payments: [{methodCode: '01', amount: 24.00}]
+      responses:
+        '202':
+          description: Accepted or replayed; work may remain.
+          headers:
+            Location: {schema: {type: string, format: uri-reference}}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}
+        '200':
+          description: A finished decision within the requested wait.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}
+        '400': {description: Malformed request or missing idempotency key.}
+        '401': {description: Authentication required.}
+        '403': {description: Writer or administrator permission required.}
+        '404': {description: Issuer or emission point not found in this tenant.}
+        '409': {description: Changed input for an existing key or inactive/unusable configuration.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+  /api/v1/invoices/preview:
+    post:
+      summary: Preview unsigned non-issued invoice XML
+      description: Always TEST environment (1), numeric code 00000000 and the supplied positive nine-digit preview sequence. Never allocates a sequence, requires a certificate, stores a document or sends SOAP. Preview keys are synthetic and must not be issued.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InvoicePreviewRequest'}
+            example:
+              issuerId: '00000000-0000-4000-8000-000000000010'
+              emissionPointId: '00000000-0000-4000-8000-000000000012'
+              issueDate: '2025-02-07'
+              previewSequence: '000000042'
+              buyer: {identificationTypeCode: '05', identificationNumber: '0100000000', legalName: Synthetic Buyer}
+              lines:
+                - productCode: BOOK-01
+                  description: Printed book
+                  quantity: 2
+                  unitPrice: 12.50
+                  discount: 1.00
+                  taxes: [{taxCode: '2', rateCode: '0', rate: 0, taxableBase: 24.00, amount: 0.00}]
+              payments: [{methodCode: '01', amount: 24.00}]
+      responses:
+        '200':
+          description: Unsigned XML for inspection, not an issued document.
+          content:
+            application/xml: {schema: {type: string}}
+        '404': {description: Scoped configuration not found.}
+        '409': {description: Inactive issuing hierarchy.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+        '503': {description: Verified required XML contract or configuration not available; no unvalidated preview is served.}
+  /api/v1/credit-notes:
+    post:
+      summary: Accept a credit note against an external invoice
+      description: Writer or admin. Positive adjustment magnitude; referenced invoice need not exist in this database. VAT uses the original invoice issue date. The original document is never changed.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: Prefer, in: header, schema: {type: string, example: 'wait=5'}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreditNoteRequest'}
+            example:
+              issuerId: '00000000-0000-4000-8000-000000000010'
+              emissionPointId: '00000000-0000-4000-8000-000000000012'
+              issueDate: '2026-04-08'
+              buyer: {identificationTypeCode: '05', identificationNumber: '0100000000', legalName: Synthetic Buyer}
+              modifiedDocument: {typeCode: '01', number: '001-002-000000123', issueDate: '2026-04-02'}
+              reason: Return of one damaged unit
+              lines:
+                - productCode: RETURN-01
+                  auxiliaryCode: '0002'
+                  description: Returned units
+                  quantity: 2
+                  unitPrice: 10.00
+                  discount: 1.00
+                  taxes: [{taxCode: '2', rateCode: '0', rate: 0, taxableBase: 19.00, amount: 0.00}]
+      responses:
+        '202':
+          description: Accepted or replayed.
+          headers:
+            Location: {schema: {type: string, format: uri-reference}}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}
+        '200':
+          description: Finished decision within the requested wait.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}
+        '400': {description: Malformed request or missing idempotency key.}
+        '401': {description: Authentication required.}
+        '403': {description: Writer or administrator permission required.}
+        '404': {description: Scoped issuing configuration not found.}
+        '409': {description: Idempotency or configuration conflict.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+  /api/v1/debit-notes:
+    post:
+      summary: Accept a debit note with itemized additional charges
+      description: Writer or admin. Uses an external invoice reference and its dated VAT rate; sums ordered reasons and document-level VAT once. No payment collection or original-document mutation.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: Prefer, in: header, schema: {type: string, example: 'wait=5'}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DebitNoteRequest'}
+            example:
+              issuerId: '00000000-0000-4000-8000-000000000010'
+              emissionPointId: '00000000-0000-4000-8000-000000000012'
+              issueDate: '2026-04-08'
+              buyer: {identificationTypeCode: '05', identificationNumber: '0100000000', legalName: Synthetic Buyer}
+              modifiedDocument: {typeCode: '01', number: '001-002-000000123', issueDate: '2026-04-02'}
+              reasons:
+                - {description: Charge adjustment A, amount: 10.10}
+                - {description: Charge adjustment B, amount: 2.20}
+              taxes: [{taxCode: '2', rateCode: '0', rate: 0, taxableBase: 12.30, amount: 0.00}]
+      responses:
+        '202':
+          description: Accepted or replayed.
+          headers:
+            Location: {schema: {type: string, format: uri-reference}}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}
+        '200':
+          description: Finished decision within the bounded wait.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}
+        '400': {description: Malformed request or missing key.}
+        '401': {description: Authentication required.}
+        '403': {description: Writer or administrator permission required.}
+        '404': {description: Scoped configuration not found.}
+        '409': {description: Idempotency or configuration conflict.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+  /api/v1/withholding-certificates:
+    post:
+      summary: Accept a withholding certificate grouped by supporting document
+      description: Accepts dated VAT, income and ISD withholdings. Each family uses its own base. Income uses the earlier of payment and credit, and ISD uses the transfer date. See docs/withholding-certificates.md for supported profiles.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: Prefer, in: header, schema: {type: string, example: 'wait=5'}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WithholdingRequest'}
+            example:
+              issuerId: '00000000-0000-4000-8000-000000000010'
+              emissionPointId: '00000000-0000-4000-8000-000000000012'
+              issueDate: '2025-02-07'
+              withheldParty: {identificationTypeCode: '04', identificationNumber: '0100000000001', legalName: Synthetic Supplier}
+              fiscalPeriod: '2025-02'
+              relatedParty: false
+              supportingDocuments:
+                - supportCode: '01'
+                  typeCode: '01'
+                  number: '001-002-000000321'
+                  issueDate: '2025-02-05'
+                  subtotal: 100.00
+                  total: 115.00
+                  paymentLocationCode: '01'
+                  paymentMethodCode: '01'
+                  taxes: [{taxCode: '2', rateCode: '4', rate: 15, taxableBase: 100.00, amount: 15.00}]
+                  withholdings:
+                    - {taxTypeCode: '2', withholdingCode: '1', taxableBase: 6.00, rate: 30, amount: 1.80}
+                    - {taxTypeCode: '2', withholdingCode: '2', taxableBase: 9.00, rate: 70, amount: 6.30}
+                - supportCode: '02'
+                  typeCode: '01'
+                  number: '001-002-000000322'
+                  issueDate: '2025-02-06'
+                  subtotal: 50.00
+                  total: 57.50
+                  paymentLocationCode: '01'
+                  paymentMethodCode: '19'
+                  taxes: [{taxCode: '2', rateCode: '4', rate: 15, taxableBase: 50.00, amount: 7.50}]
+                  withholdings: [{taxTypeCode: '2', withholdingCode: '3', taxableBase: 7.50, rate: 100, amount: 7.50}]
+      responses:
+        '202':
+          description: Accepted or replayed.
+          headers:
+            Location: {schema: {type: string, format: uri-reference}}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}
+        '200':
+          description: Finished decision within the bounded wait.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}
+        '400': {description: Malformed request or missing idempotency key.}
+        '401': {description: Authentication required.}
+        '403': {description: Writer or admin permission required.}
+        '404': {description: Scoped configuration not found.}
+        '409': {description: Idempotency or configuration conflict.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+  /api/v1/dispatch-guides:
+    post:
+      summary: Accept a dispatch guide with carrier and recipient shipments
+      description: Writer or admin. Issue date must equal transport start in this first profile; end cannot precede start. Quantities only, no invented sales amounts. Recipient identification type is validated and retained in the snapshot; the provisional 1.1.0 wire profile emits only its number.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: Prefer, in: header, schema: {type: string, example: 'wait=5'}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DispatchGuideRequest'}
+            example:
+              issuerId: '00000000-0000-4000-8000-000000000010'
+              emissionPointId: '00000000-0000-4000-8000-000000000012'
+              issueDate: '2026-04-08'
+              departureAddress: Warehouse A, Cuenca
+              carrier: {identificationTypeCode: '04', identificationNumber: '0100000000003', legalName: Synthetic Carrier}
+              vehiclePlate: ABC1234
+              transportStartDate: '2026-04-08'
+              transportEndDate: '2026-04-09'
+              recipients:
+                - identificationTypeCode: '04'
+                  identificationNumber: '0100000000001'
+                  legalName: Synthetic Receiving Company
+                  address: Fixture destination A
+                  transferReason: Delivery of goods
+                  supportingDocument: {typeCode: '01', number: '001-002-000000123', issueDate: '2026-04-02', authorizationNumber: '1234567890'}
+                  items: [{productCode: SHIP-A, description: Fixture crate, quantity: 2.5}]
+                - identificationTypeCode: '05'
+                  identificationNumber: '0100000000'
+                  legalName: Synthetic Recipient
+                  address: Fixture destination B
+                  transferReason: Delivery of different goods
+                  items: [{productCode: SHIP-B, description: Fixture package, quantity: 3.125}]
+      responses:
+        '202':
+          description: Accepted or replayed.
+          headers:
+            Location: {schema: {type: string, format: uri-reference}}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}
+        '200':
+          description: Finished decision within the bounded wait.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}
+        '400': {description: Malformed request or missing idempotency key.}
+        '401': {description: Authentication required.}
+        '403': {description: Writer or admin permission required.}
+        '404': {description: Scoped configuration not found.}
+        '409': {description: Idempotency or configuration conflict.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+  /api/v1/documents:
+    get:
+      summary: Search local tenant documents
+      description: Read-only; never submits, signs, reconciles or renders. Stable keyset order createdAt descending then id descending. All billing roles can read.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: issuerId, in: query, schema: {type: string, format: uuid}}
+        - {name: establishmentId, in: query, schema: {type: string, format: uuid}}
+        - {name: emissionPointId, in: query, schema: {type: string, format: uuid}}
+        - {name: documentType, in: query, schema: {type: string, enum: [INVOICE, PURCHASE_SETTLEMENT, CREDIT_NOTE, DEBIT_NOTE, DISPATCH_GUIDE, WITHHOLDING_CERTIFICATE]}, example: INVOICE}
+        - {name: status, in: query, schema: {type: string, enum: [QUEUED, PROCESSING, RECEIVED, AUTHORIZED, REJECTED, REVIEW_REQUIRED, CANCELLED]}, example: AUTHORIZED}
+        - {name: accessKey, in: query, schema: {type: string, pattern: '^[0-9]{49}$'}}
+        - {name: issuedFrom, in: query, schema: {type: string, format: date}, example: '2025-02-07', description: Inclusive issue-date lower bound.}
+        - {name: issuedTo, in: query, schema: {type: string, format: date}, example: '2025-02-28', description: Inclusive issue-date upper bound.}
+        - {name: counterpartyIdentification, in: query, schema: {type: string, minLength: 1, maxLength: 20}, example: '0100000000', description: Exact party or any guide recipient identification.}
+        - {name: cursor, in: query, schema: {type: string}, description: Opaque nextCursor from the previous page using the same filters.}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: Scoped scalar results and next cursor; null at the last page.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DocumentPage'}
+              example: {items: [], nextCursor: null}
+        '400': {description: Malformed cursor or UUID filter.}
+        '401': {description: Authentication required.}
+        '403': {description: Billing read permission required.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+  /api/v1/documents/{id}:
+    get:
+      summary: Inspect the stored local fiscal document
+      description: Read-only status/diagnostics and immutable fiscal snapshot, including available artifacts. No SRI call.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Tenant-scoped detail. Pending authorization fields are null.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DocumentDetail'}}
+        '404': {description: Document not found in the authenticated tenant.}
+  /api/v1/documents/{id}/artifacts/{kind}:
+    get:
+      summary: Download an exact stored fiscal artifact
+      description: Returns existing bytes only; the authorized XML is the SRI authorization wrapper. No generation or reconciliation.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: kind, in: path, required: true, schema: {type: string, enum: [unsigned-xml, signed-xml, authorized-xml, ride-pdf]}}
+      responses:
+        '200':
+          description: Exact stored attachment bytes.
+          headers:
+            Content-Disposition: {schema: {type: string}, description: Server-derived document ID and artifact kind filename.}
+          content:
+            application/xml: {schema: {type: string, format: binary}}
+            application/pdf: {schema: {type: string, format: binary}}
+        '404':
+          description: The requested artifact is not available, or the document is missing or outside the tenant.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              example:
+                type: about:blank
+                title: Not Found
+                status: 404
+                detail: The resource was not found.
+                instance: /api/v1/documents/00000000-0000-4000-8000-000000000010/artifacts/ride-pdf
+                code: NOT_FOUND
+                errors: []
+  /api/v1/documents/{id}/cancel:
+    post:
+      summary: Cancel an unclaimed queued document locally
+      description: Writer or admin. Competes with worker claim; only a never-claimed QUEUED issuance without a transmission marker can be cancelled. Preserves fiscal number, artifacts, idempotency and original local history. This is not SRI annulment or revocation.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CancellationRequest'}
+            example: {reason: Duplicate entry discovered before submission}
+      responses:
+        '200':
+          description: Local cancellation or replay of the original cancellation.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CancellationResult'}}
+        '400': {description: Lexically malformed request.}
+        '403': {description: Writer or admin permission required.}
+        '404': {description: Missing or foreign document.}
+        '409': {description: DOCUMENT_NOT_CANCELLABLE; worker claim or fiscal state already won.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+  /api/v1/webhooks:
+    post:
+      summary: Register a tenant webhook subscription
+      description: Requires billing-admin. The exact HTTPS destination must be operator-approved. The signing secret is returned once.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WebhookCreate'}
+            example: {name: ERP events, url: 'https://receiver.example.invalid/billing', eventTypes: [document.authorized, document.rejected]}
+      responses:
+        '201': {description: Created with a one-time secret and Location header.}
+        '403': {description: Administrator permission required.}
+        '404': {description: Optional issuer is missing or foreign.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+    get:
+      description: Administrator only. Tenant subscriptions, including disabled ones, without secrets.
+      security: [{bearerAuth: []}]
+      responses:
+        '200': {description: Subscription page.}
+  /api/v1/webhooks/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      description: Administrator only. Metadata without signing material.
+      security: [{bearerAuth: []}]
+      responses:
+        '200': {description: Subscription metadata.}
+        '404': {description: Missing or foreign subscription.}
+    patch:
+      description: Administrator only. Omitted filters are unchanged. Explicit null issuerId clears the issuer filter.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WebhookPatch'}
+            example: {enabled: false}
+      responses:
+        '200': {description: Updated metadata, without secret.}
+        '404': {description: Missing or foreign subscription or issuer.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+    delete:
+      description: Administrator only. Disable the subscription without erasing delivery history.
+      security: [{bearerAuth: []}]
+      responses:
+        '204': {description: Subscription disabled.}
+        '404': {description: Missing or foreign subscription.}
+  /api/v1/webhooks/{id}/rotate-secret:
+    post:
+      description: Administrator only. The next delivery uses the new signing secret. The new secret is returned once.
+      security: [{bearerAuth: []}]
+      responses:
+        '200': {description: One-time new secret.}
+        '404': {description: Missing or foreign subscription.}
+  /api/v1/webhooks/{id}/deliveries:
+    get:
+      description: Administrator only. Paged safe delivery metadata, never the remote response body or signing material.
+      security: [{bearerAuth: []}]
+      responses:
+        '200': {description: Delivery page.}
+        '404': {description: Missing or foreign subscription.}
+
+  /api/v1/audit-events:
+    get:
+      summary: List committed tenant audit events
+      description: Administrator only. Exact filters, UTC instants, descending timestamp/UUID cursor. No fiscal payloads, credentials or arbitrary configuration values.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: action, in: query, schema: {type: string, enum: [DOCUMENT_TRANSITION, ISSUER_CREATED, ISSUER_UPDATED, CERTIFICATE_ACTIVATED, CERTIFICATE_DEACTIVATED, WEBHOOK_CREATED, WEBHOOK_UPDATED, WEBHOOK_DISABLED, WEBHOOK_SECRET_ROTATED]}}
+        - {name: resourceType, in: query, schema: {type: string, enum: [DOCUMENT, ISSUER, CERTIFICATE, WEBHOOK]}}
+        - {name: resourceId, in: query, schema: {type: string, format: uuid}}
+        - {name: from, in: query, schema: {type: string, format: date-time}}
+        - {name: to, in: query, schema: {type: string, format: date-time}}
+        - {name: cursor, in: query, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200': {description: Safe committed-change audit page.}
+        '403': {description: Administrator permission required.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+
+  /api/v1/purchase-settlements:
+    post:
+      summary: Accept an identified-supplier purchase settlement (optional type 03)
+      description: Writer or admin. Shared issuance workflow, selected 1.1.0 contract. Ordinary VAT-only profile, explicit payment terms. Current guide mapping; original official XSD pin remains required.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {name: Prefer, in: header, schema: {type: string, example: 'wait=5'}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PurchaseSettlementRequest'}
+            example:
+              issuerId: '00000000-0000-4000-8000-000000000010'
+              emissionPointId: '00000000-0000-4000-8000-000000000012'
+              issueDate: '2025-02-07'
+              supplier: {identificationTypeCode: '05', identificationNumber: '0100000000', legalName: Proveedor Sintético, address: Synthetic address}
+              lines:
+                - productCode: PURCHASE-01
+                  description: Synthetic supplied goods
+                  quantity: 2
+                  unitPrice: 25.50
+                  discount: 1.00
+                  taxes: [{taxCode: '2', rateCode: '4', rate: 15, taxableBase: 50.00, amount: 7.50}]
+              payments: [{methodCode: '19', amount: 57.50, term: 30, timeUnit: DAYS}]
+      responses:
+        '202': {description: Accepted or replayed document., content: {application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}}}
+        '200': {description: Observed final decision within the requested wait., content: {application/json: {schema: {$ref: '#/components/schemas/DocumentStatus'}}}}
+        '400': {description: Malformed envelope or missing idempotency key.}
+        '401': {description: Authentication required.}
+        '403': {description: Writer/admin required.}
+        '404': {description: Missing or foreign issuer/site.}
+        '409': {description: Idempotency or configuration conflict.}
+        '422': {$ref: '#/components/responses/ValidationFailure'}
+
+  /api/v1/documents/{id}/email-deliveries:
+    post:
+      summary: Explicitly queue authorized XML and RIDE email delivery
+      description: Writer or admin. Empty request body; use the single recorded recipient, never a supplied address. Same document and key returns the existing delivery; a new key is an intentional new send.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+      responses:
+        '202':
+          description: Queued or replayed delivery receipt.
+          headers:
+            Location: {schema: {type: string, format: uri}, description: Scoped receipt URL.}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/EmailDeliveryAccepted'}}
+        '400': {description: Missing or malformed idempotency key or ID.}
+        '401': {description: Authentication required.}
+        '403': {description: Writer or admin required.}
+        '404': {description: Missing or foreign document.}
+        '409': {description: ARTIFACTS_NOT_READY; authorized XML and PDF are required.}
+        '422': {description: RECIPIENT_EMAIL_UNAVAILABLE or nonempty request body., content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}}
+        '503': {description: EMAIL_DELIVERY_UNAVAILABLE; deployment has not enabled delivery.}
+  /api/v1/documents/{id}/email-deliveries/{deliveryId}:
+    get:
+      summary: Read a tenant-scoped email delivery receipt
+      description: SENT means accepted by SMTP relay only; REVIEW_REQUIRED indicates uncertain handoff. No recipient or attachment bytes returned.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: deliveryId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Safe delivery receipt., content: {application/json: {schema: {$ref: '#/components/schemas/EmailDeliveryView'}}}}
+        '401': {description: Authentication required.}
+        '403': {description: Billing read permission required.}
+        '404': {description: Missing or foreign receipt.}
+
+  /api/v1/events:
+    get:
+      summary: Subscribe to durable tenant document status events (SSE)
+      description: Requires a verified bearer and billing reader, writer or admin. Without a cursor, starts at the current committed head. A valid Last-Event-ID resumes strictly after it; no token query parameter. Idle heartbeat comments have no ID. Stream closes at token expiry.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {name: Last-Event-ID, in: header, description: Last fully processed event UUID belonging to the authenticated tenant; omit to start at current head., schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Durable document event frames, with event UUID, event type and exact persisted schema-versioned JSON; idle comment heartbeat.
+          headers:
+            Cache-Control: {schema: {type: string, example: no-store}}
+          content:
+            text/event-stream:
+              schema: {type: string}
+              example: |
+                id: 00000000-0000-4000-8000-000000000010
+                event: document.authorized
+                data: {"schemaVersion":1,"eventId":"00000000-0000-4000-8000-000000000010","type":"document.authorized","occurredAt":"2026-04-08T15:05:00Z","documentId":"00000000-0000-4000-8000-000000000011","issuerId":"00000000-0000-4000-8000-000000000012","documentType":"INVOICE","status":"AUTHORIZED"}
+
+                : heartbeat
+        '401': {description: Missing or expired authentication before streaming.}
+        '403': {description: Tenant or billing read permission denied before streaming.}
+        '409':
+          description: EVENT_CURSOR_UNAVAILABLE; refresh the document list and reconnect without a cursor.
+          content:
+            application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: OIDC access token with a tenant_id UUID and billing realm roles.
+  schemas:
+    EmailDeliveryStatus:
+      type: string
+      enum: [QUEUED, SENT, FAILED, REVIEW_REQUIRED]
+    EmailDeliveryAccepted:
+      type: object
+      required: [id, documentId, status]
+      properties:
+        id: {type: string, format: uuid}
+        documentId: {type: string, format: uuid}
+        status: {$ref: '#/components/schemas/EmailDeliveryStatus'}
+    EmailDeliveryView:
+      allOf:
+        - {$ref: '#/components/schemas/EmailDeliveryAccepted'}
+        - type: object
+          required: [attempts, messageId, createdAt, updatedAt]
+          properties:
+            attempts: {type: integer, minimum: 0}
+            messageId: {type: string}
+            createdAt: {type: string, format: date-time}
+            updatedAt: {type: string, format: date-time}
+            lastAttemptAt: {type: [string, 'null'], format: date-time}
+            sentAt: {type: [string, 'null'], format: date-time}
+
+    PurchaseSettlementRequest:
+      type: object
+      additionalProperties: false
+      required: [issuerId, emissionPointId, issueDate, supplier, lines, payments]
+      properties:
+        issuerId: {type: string, format: uuid}
+        emissionPointId: {type: string, format: uuid}
+        issueDate: {type: string, format: date}
+        supplier:
+          type: object
+          additionalProperties: false
+          required: [identificationTypeCode, identificationNumber, legalName]
+          properties:
+            identificationTypeCode: {type: string, enum: ['04', '05', '06', '08']}
+            identificationNumber: {type: string, minLength: 1, maxLength: 20}
+            legalName: {type: string, minLength: 1, maxLength: 300}
+            address: {type: string, minLength: 1, maxLength: 300}
+            email: {type: string, minLength: 1, maxLength: 254}
+            phone: {type: string, minLength: 1, maxLength: 30}
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: {$ref: '#/components/schemas/FiscalSaleLine'}
+        payments:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            allOf:
+              - {$ref: '#/components/schemas/FiscalPayment'}
+              - {required: [term, timeUnit]}
+        additionalFields:
+          type: array
+          maxItems: 14
+          items: {$ref: '#/components/schemas/NamedFiscalField'}
+
+    WebhookEventType:
+      type: string
+      enum: [document.queued, document.processing, document.received, document.authorized, document.rejected, document.review-required, document.cancelled]
+    WebhookCreate:
+      type: object
+      additionalProperties: false
+      required: [name, url, eventTypes]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 100}
+        url: {type: string, format: uri, maxLength: 2048}
+        eventTypes:
+          type: array
+          minItems: 1
+          maxItems: 7
+          items: {$ref: '#/components/schemas/WebhookEventType'}
+        issuerId: {type: [string, "null"], format: uuid}
+    WebhookPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        eventTypes:
+          type: array
+          minItems: 1
+          maxItems: 7
+          items: {$ref: '#/components/schemas/WebhookEventType'}
+        issuerId: {type: [string, "null"], format: uuid}
+        enabled: {type: boolean}
+
+    SequenceCutover:
+      type: object
+      required: [lastUsed]
+      additionalProperties: false
+      properties:
+        lastUsed: {type: integer, minimum: 0, maximum: 999999999, example: 125}
+    EntryView:
+      type: object
+      required: [code, description, classification, effectiveFrom, effectiveUntil, sourceUrl, sourceRevision, sourceSection, applicationData]
+      properties:
+        code: {type: string, example: '01'}
+        description: {type: string, example: Payment outside the financial system}
+        parentCode: {type: string, description: Tax family code for compound entries only.}
+        taxFamily: {type: string, description: Tax family name for compound entries only.}
+        percentage: {type: number, description: Defined numeric percentage only.}
+        classification: {type: string, description: Distinguishes ordinary rates, zero, exempt, outside scope and application data.}
+        effectiveFrom: {type: [string, 'null'], format: date}
+        effectiveUntil: {type: [string, 'null'], format: date}
+        sourceUrl: {type: string, format: uri}
+        sourceRevision: {type: string}
+        sourceSection: {type: string}
+        applicationData: {type: boolean}
+    CatalogPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/EntryView'}
+        nextCursor: {type: [string, 'null'], format: uuid}
+    EstablishmentViewList:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/EstablishmentView'}
+        nextCursor: {type: [string, 'null'], format: uuid}
+    PointViewList:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/PointView'}
+        nextCursor: {type: [string, 'null'], format: uuid}
+    EstablishmentCreate:
+      type: object
+      required: [code, address]
+      additionalProperties: false
+      properties:
+        code: {type: string, pattern: '^[0-9]{3}$', example: '001'}
+        address: {type: string, minLength: 1, example: Cuenca}
+    EstablishmentPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        address: {type: string, minLength: 1}
+        status: {type: string, enum: [ACTIVE, INACTIVE]}
+    PointCreate:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        code: {type: string, pattern: '^[0-9]{3}$', example: '002'}
+        description: {type: [string, 'null'], maxLength: 100, example: Main counter}
+    PointPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        description: {type: [string, 'null'], maxLength: 100}
+        status: {type: string, enum: [ACTIVE, INACTIVE]}
+    IssuerCreate:
+      type: object
+      required: [taxId, legalName, headOfficeAddress]
+      additionalProperties: false
+      properties:
+        taxId: {type: string, pattern: '^[0-9]{13}$', description: Issuer RUC (reference ruc). Leading zeroes retained., example: '0190000000001'}
+        legalName: {type: string, minLength: 1, maxLength: 300, description: Legal name (reference razonSocial).}
+        tradeName: {type: [string, 'null'], maxLength: 300, description: Trade name (reference nombreComercial).}
+        headOfficeAddress: {type: string, minLength: 1, description: Head office address (reference direccionMatriz).}
+        accountingRequired: {type: boolean, default: false, description: Accounting obligation (reference obligadoContabilidad).}
+        specialTaxpayerNumber: {type: [string, 'null'], maxLength: 20, description: Special taxpayer number (reference contribuyenteEspecial).}
+        isdWithholdingAgent: {type: boolean, description: Issuer is legally entitled to withhold ISD on third-party transfers.}
+        withholdingAgentCode: {type: [string, 'null'], maxLength: 5, description: Withholding agent code (reference agenteRetencion).}
+        rimpeTaxpayer: {type: boolean, default: false, description: RIMPE flag (reference contribuyenteRimpe).}
+        environment: {type: string, enum: [TEST, PRODUCTION], default: TEST, description: SRI environment (reference ambiente); TEST maps to 1 and PRODUCTION to 2.}
+    IssuerPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        legalName: {type: string, minLength: 1, maxLength: 300, description: Legal name (reference razonSocial).}
+        tradeName: {type: [string, 'null'], maxLength: 300, description: Trade name (reference nombreComercial).}
+        headOfficeAddress: {type: string, minLength: 1, description: Head office address (reference direccionMatriz).}
+        accountingRequired: {type: boolean, default: false, description: Accounting obligation (reference obligadoContabilidad).}
+        specialTaxpayerNumber: {type: [string, 'null'], maxLength: 20, description: Special taxpayer number (reference contribuyenteEspecial).}
+        isdWithholdingAgent: {type: boolean, description: Issuer is legally entitled to withhold ISD on third-party transfers.}
+        withholdingAgentCode: {type: [string, 'null'], maxLength: 5, description: Withholding agent code (reference agenteRetencion).}
+        rimpeTaxpayer: {type: boolean, default: false, description: RIMPE flag (reference contribuyenteRimpe).}
+        environment: {type: string, enum: [TEST, PRODUCTION], default: TEST, description: SRI environment (reference ambiente); TEST maps to 1 and PRODUCTION to 2.}
+        status: {type: string, enum: [ACTIVE, INACTIVE], description: Soft deactivation (reference estado).}
+    IssuerList:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/IssuerView'}
+        nextCursor: {type: [string, 'null'], format: uuid}
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field: {type: string, example: legalName}
+        message: {type: string, example: Legal name is required.}
+    Problem:
+      type: object
+      required: [type, title, status, detail, instance, code]
+      properties:
+        type: {type: string, format: uri-reference, example: 'about:blank'}
+        title: {type: string, example: Unprocessable Content}
+        status: {type: integer, example: 422}
+        detail: {type: string, example: One or more fields are invalid.}
+        instance: {type: string, format: uri-reference, example: /api/v1/issuers}
+        code: {type: string, example: VALIDATION_FAILED}
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldError'
+    DocumentStatus:
+      type: object
+      required: [id, documentType, status, accessKey]
+      properties:
+        id: {type: string, format: uuid}
+        documentType: {type: string, enum: [INVOICE, PURCHASE_SETTLEMENT, CREDIT_NOTE, DEBIT_NOTE, WITHHOLDING_CERTIFICATE, DISPATCH_GUIDE]}
+        status: {type: string, enum: [QUEUED, PROCESSING, RECEIVED, AUTHORIZED, REJECTED, REVIEW_REQUIRED, CANCELLED]}
+        accessKey: {type: string, pattern: '^[0-9]{49}$'}
+    FiscalParty:
+      type: object
+      additionalProperties: false
+      required: [identificationTypeCode, identificationNumber, legalName]
+      properties:
+        identificationTypeCode: {type: string, enum: ['04', '05', '06', '07', '08']}
+        identificationNumber: {type: string, minLength: 1, maxLength: 20}
+        legalName: {type: string, minLength: 1, maxLength: 300}
+        address: {type: string, minLength: 1, maxLength: 300}
+        email: {type: string, minLength: 1, maxLength: 254}
+        phone: {type: string, minLength: 1, maxLength: 30}
+    NamedFiscalField:
+      type: object
+      additionalProperties: false
+      required: [name, value]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 300}
+        value: {type: string, minLength: 1, maxLength: 300}
+    FiscalTax:
+      type: object
+      additionalProperties: false
+      required: [taxCode, rateCode, rate, taxableBase, amount]
+      properties:
+        taxCode: {type: string, pattern: '^[0-9]$', example: '2'}
+        rateCode: {type: string, pattern: '^[0-9]{1,4}$', example: '0'}
+        rate: {type: number, minimum: 0, multipleOf: 0.01}
+        taxableBase: {type: number, minimum: 0, multipleOf: 0.01}
+        amount: {type: number, minimum: 0, multipleOf: 0.01}
+    FiscalSaleLine:
+      type: object
+      additionalProperties: false
+      required: [productCode, description, quantity, unitPrice, discount, taxes]
+      properties:
+        productCode: {type: string, minLength: 1, maxLength: 25}
+        auxiliaryCode: {type: string, minLength: 1, maxLength: 25}
+        description: {type: string, minLength: 1, maxLength: 300}
+        quantity: {type: number, exclusiveMinimum: 0, multipleOf: 0.000001}
+        unitPrice: {type: number, minimum: 0, multipleOf: 0.000001}
+        discount: {type: number, minimum: 0, multipleOf: 0.01, description: Absolute line discount.}
+        taxes:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items: {$ref: '#/components/schemas/FiscalTax'}
+        attributes:
+          type: array
+          maxItems: 3
+          items: {$ref: '#/components/schemas/NamedFiscalField'}
+    FiscalPayment:
+      type: object
+      additionalProperties: false
+      required: [methodCode, amount]
+      properties:
+        methodCode: {type: string, pattern: '^[0-9]{2}$', example: '01'}
+        amount: {type: number, minimum: 0, multipleOf: 0.01}
+        term: {type: integer, minimum: 1, description: Supply together with timeUnit.}
+        timeUnit: {type: string, enum: [DAYS, MONTHS, YEARS]}
+    InvoiceRequest:
+      type: object
+      additionalProperties: false
+      required: [issuerId, emissionPointId, issueDate, buyer, lines, payments]
+      properties:
+        issuerId: {type: string, format: uuid}
+        emissionPointId: {type: string, format: uuid}
+        issueDate: {type: string, format: date}
+        buyer: {$ref: '#/components/schemas/FiscalParty'}
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: {$ref: '#/components/schemas/FiscalSaleLine'}
+        payments:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {$ref: '#/components/schemas/FiscalPayment'}
+        dispatchGuideNumber: {type: string, pattern: '^[0-9]{3}-[0-9]{3}-[0-9]{9}$'}
+        additionalFields:
+          type: array
+          maxItems: 14
+          description: Includes named contact fields and reserves one provider slot. Provider identification is configuration-only.
+          items: {$ref: '#/components/schemas/NamedFiscalField'}
+    InvoicePreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [issuerId, emissionPointId, issueDate, previewSequence, buyer, lines, payments]
+      properties:
+        issuerId: {type: string, format: uuid}
+        emissionPointId: {type: string, format: uuid}
+        issueDate: {type: string, format: date}
+        buyer: {$ref: '#/components/schemas/FiscalParty'}
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: {$ref: '#/components/schemas/FiscalSaleLine'}
+        payments:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {$ref: '#/components/schemas/FiscalPayment'}
+        dispatchGuideNumber: {type: string, pattern: '^[0-9]{3}-[0-9]{3}-[0-9]{9}$'}
+        additionalFields:
+          type: array
+          maxItems: 14
+          description: Includes named contact fields and reserves one provider slot. Provider identification is configuration-only.
+          items: {$ref: '#/components/schemas/NamedFiscalField'}
+        previewSequence: {type: string, pattern: '^[0-9]{9}$', example: '000000042', description: Positive preview-only sequence; never allocated or persisted.}
+    ModifiedInvoiceReference:
+      type: object
+      additionalProperties: false
+      required: [typeCode, number, issueDate]
+      properties:
+        typeCode: {type: string, enum: ['01'], description: Ordinary invoice reference in this supported adjustment profile.}
+        number: {type: string, pattern: '^[0-9]{3}-[0-9]{3}-[0-9]{9}$'}
+        issueDate: {type: string, format: date, description: Original invoice issue date; selects the applicable VAT rate.}
+    CreditNoteRequest:
+      type: object
+      additionalProperties: false
+      required: [issuerId, emissionPointId, issueDate, buyer, modifiedDocument, reason, lines]
+      properties:
+        issuerId: {type: string, format: uuid}
+        emissionPointId: {type: string, format: uuid}
+        issueDate: {type: string, format: date}
+        buyer: {$ref: '#/components/schemas/FiscalParty'}
+        modifiedDocument: {$ref: '#/components/schemas/ModifiedInvoiceReference'}
+        reason: {type: string, minLength: 1, maxLength: 300}
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: {$ref: '#/components/schemas/FiscalSaleLine'}
+        additionalFields:
+          type: array
+          maxItems: 14
+          items: {$ref: '#/components/schemas/NamedFiscalField'}
+    DebitReason:
+      type: object
+      additionalProperties: false
+      required: [description, amount]
+      properties:
+        description: {type: string, minLength: 1, maxLength: 300}
+        amount: {type: number, exclusiveMinimum: 0, multipleOf: 0.01}
+    DebitNoteRequest:
+      type: object
+      additionalProperties: false
+      required: [issuerId, emissionPointId, issueDate, buyer, modifiedDocument, reasons, taxes]
+      properties:
+        issuerId: {type: string, format: uuid}
+        emissionPointId: {type: string, format: uuid}
+        issueDate: {type: string, format: date}
+        buyer: {$ref: '#/components/schemas/FiscalParty'}
+        modifiedDocument: {$ref: '#/components/schemas/ModifiedInvoiceReference'}
+        reasons:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: {$ref: '#/components/schemas/DebitReason'}
+        taxes:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items: {$ref: '#/components/schemas/FiscalTax'}
+        additionalFields:
+          type: array
+          maxItems: 14
+          items: {$ref: '#/components/schemas/NamedFiscalField'}
+    WithheldParty:
+      type: object
+      additionalProperties: false
+      required: [identificationTypeCode, identificationNumber, legalName]
+      properties:
+        identificationTypeCode: {type: string, enum: ['04', '05', '06', '08']}
+        identificationNumber: {type: string, minLength: 1, maxLength: 20}
+        legalName: {type: string, minLength: 1, maxLength: 300}
+        address: {type: string, minLength: 1, maxLength: 300}
+        email: {type: string, minLength: 1, maxLength: 254}
+        phone: {type: string, minLength: 1, maxLength: 30}
+        incomeRecipientKind: {type: string, enum: [INDIVIDUAL, ENTITY, TRUST]}
+        subjectTypeCode: {type: string, enum: ['01', '02'], description: Required only for foreign identification 08; 01 natural person or 02 entity.}
+      if:
+        properties:
+          identificationTypeCode: {const: '08'}
+      then:
+        required: [subjectTypeCode]
+      else:
+        not: {required: [subjectTypeCode]}
+    WithholdingRow:
+      type: object
+      additionalProperties: false
+      required: [taxTypeCode, withholdingCode, taxableBase, rate, amount]
+      properties:
+        taxTypeCode: {type: string, enum: ['1', '2', '6'], description: Income (1) / VAT (2) / ISD (6).}
+        withholdingCode: {type: string, pattern: '^[0-9A-Z]{1,5}$'}
+        taxableBase: {type: number, minimum: 0, multipleOf: 0.01, description: Income subject to withholding (1) / source VAT (2) / taxable outflow (6).}
+        rate: {type: number, minimum: 0, multipleOf: 0.01}
+        amount: {type: number, minimum: 0, multipleOf: 0.01}
+        transportScenario: {type: string, enum: [ORDINARY_TRANSPORT, CUSTOMER_MEMBER_VEHICLE, CUSTOMER_OPERATOR_VEHICLE, OPERATOR_PAYS_MEMBER, TRANSITION_CUSTOMER_MEMBER, TRANSITION_OPERATOR_PAYS_MEMBER]}
+        ownershipDisclosureFailure: {type: boolean}
+        dividend:
+          type: object
+          additionalProperties: false
+          required: [corporateIncomeTax, profitYear]
+          properties:
+            corporateIncomeTax: {type: number, minimum: 0, multipleOf: 0.01}
+            profitYear: {type: string, pattern: '^(19|20)[0-9]{2}$'}
+        banana:
+          type: object
+          additionalProperties: false
+          required: [boxes, unitPrice, minimumUnitPrice, certificate, validFrom, validUntil]
+          properties:
+            boxes: {type: integer, minimum: 1, maximum: 9999999}
+            unitPrice: {type: number, exclusiveMinimum: 0, multipleOf: 0.01}
+            minimumUnitPrice: {type: number, exclusiveMinimum: 0, multipleOf: 0.01}
+            certificate: {type: string, maxLength: 100}
+            validFrom: {type: string, format: date}
+            validUntil: {type: string, format: date}
+        outflow:
+          type: object
+          additionalProperties: false
+          required: [operation, grossAmount, exemptAmount, orderingPartyIdentification, reference]
+          properties:
+            operation: {type: string, enum: [GENERAL_TRANSFER, PRODUCTIVE_IMPORT]}
+            grossAmount: {type: number, exclusiveMinimum: 0, multipleOf: 0.01}
+            exemptAmount: {type: number, minimum: 0, multipleOf: 0.01}
+            orderingPartyIdentification: {type: string, maxLength: 20}
+            reference: {type: string, maxLength: 100}
+            tariffSubheading: {type: string, pattern: '^[0-9]{10}$'}
+    WithholdingSupport:
+      type: object
+      additionalProperties: false
+      required: [supportCode, typeCode, number, issueDate, subtotal, total, paymentLocationCode, paymentMethodCode, taxes, withholdings]
+      properties:
+        supportCode: {type: string, enum: ['01', '02', '03', '04', '06', '07', '10', '14'], description: ATS table 5 support classification; distinct from typeCode.}
+        typeCode: {type: string, enum: ['01', '03', '15', '19'], description: Invoice / purchase settlement / foreign source / dividend support.}
+        number: {type: string, pattern: '^[0-9]{3}-[0-9]{3}-[0-9]{9}$'}
+        issueDate: {type: string, format: date}
+        accountingDate: {type: string, format: date}
+        paymentDate: {type: string, format: date}
+        creditDate: {type: string, format: date}
+        authorizationNumber: {type: string, pattern: '^([0-9]{10}|[0-9]{37}|[0-9]{49})$'}
+        subtotal: {type: number, minimum: 0, multipleOf: 0.01}
+        total: {type: number, minimum: 0, multipleOf: 0.01}
+        paymentLocationCode: {type: string, enum: ['01', '02'], description: Domestic or foreign payment.}
+        foreignPayment:
+          type: object
+          additionalProperties: false
+          required: [regimeCode, countryCode, treatyApplies, preferentialRegime]
+          properties:
+            regimeCode: {type: string, enum: ['01', '02', '03']}
+            countryCode: {type: string, pattern: '^[0-9]{3,4}$'}
+            treatyApplies: {type: boolean}
+            subjectToIncomeWithholding: {type: boolean}
+            preferentialRegime: {type: boolean, description: Payment to a tax haven or preferential jurisdiction.}
+            residenceCertificate: {type: string, maxLength: 100}
+            beneficialOwner: {type: boolean}
+            isdApplies: {type: boolean}
+        paymentMethodCode: {type: string, pattern: '^[0-9]{2}$'}
+        taxes:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items: {$ref: '#/components/schemas/FiscalTax'}
+        withholdings:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {$ref: '#/components/schemas/WithholdingRow'}
+    WithholdingRequest:
+      type: object
+      additionalProperties: false
+      required: [issuerId, emissionPointId, issueDate, withheldParty, fiscalPeriod, supportingDocuments]
+      properties:
+        issuerId: {type: string, format: uuid}
+        emissionPointId: {type: string, format: uuid}
+        issueDate: {type: string, format: date}
+        withheldParty: {$ref: '#/components/schemas/WithheldParty'}
+        fiscalPeriod: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'}
+        relatedParty: {type: boolean, default: false}
+        supportingDocuments:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {$ref: '#/components/schemas/WithholdingSupport'}
+        additionalFields:
+          type: array
+          maxItems: 14
+          items: {$ref: '#/components/schemas/NamedFiscalField'}
+    GuideSupportingDocument:
+      type: object
+      additionalProperties: false
+      required: [typeCode, number, issueDate]
+      properties:
+        typeCode: {type: string, enum: ['01', '03']}
+        number: {type: string, pattern: '^[0-9]{3}-[0-9]{3}-[0-9]{9}$'}
+        issueDate: {type: string, format: date}
+        authorizationNumber: {type: string, pattern: '^([0-9]{10}|[0-9]{37}|[0-9]{49})$', description: Electronic key must match source date/type/number.}
+    GuideItem:
+      type: object
+      additionalProperties: false
+      required: [productCode, description, quantity]
+      properties:
+        productCode: {type: string, minLength: 1, maxLength: 25}
+        auxiliaryCode: {type: string, minLength: 1, maxLength: 25}
+        description: {type: string, minLength: 1, maxLength: 300}
+        quantity: {type: number, exclusiveMinimum: 0, multipleOf: 0.000001}
+        attributes:
+          type: array
+          maxItems: 3
+          items: {$ref: '#/components/schemas/NamedFiscalField'}
+    GuideRecipient:
+      type: object
+      additionalProperties: false
+      required: [identificationTypeCode, identificationNumber, legalName, address, transferReason, items]
+      properties:
+        identificationTypeCode: {type: string, enum: ['04', '05', '06', '08']}
+        identificationNumber: {type: string, minLength: 1, maxLength: 20}
+        legalName: {type: string, minLength: 1, maxLength: 300}
+        address: {type: string, minLength: 1, maxLength: 300}
+        transferReason: {type: string, minLength: 1, maxLength: 300}
+        route: {type: string, maxLength: 300}
+        destinationEstablishmentCode: {type: string, pattern: '^[0-9]{3}$'}
+        customsDocument: {type: string, maxLength: 20}
+        email: {type: string, maxLength: 254, description: Retained in snapshot; not a recipient fiscal XML node.}
+        phone: {type: string, maxLength: 30, description: Retained in snapshot; not a recipient fiscal XML node.}
+        supportingDocument: {$ref: '#/components/schemas/GuideSupportingDocument'}
+        items:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: {$ref: '#/components/schemas/GuideItem'}
+    DispatchGuideRequest:
+      type: object
+      additionalProperties: false
+      required: [issuerId, emissionPointId, issueDate, departureAddress, carrier, vehiclePlate, transportStartDate, transportEndDate, recipients]
+      properties:
+        issuerId: {type: string, format: uuid}
+        emissionPointId: {type: string, format: uuid}
+        issueDate: {type: string, format: date, description: Must equal transportStartDate.}
+        departureAddress: {type: string, minLength: 1, maxLength: 300}
+        carrier: {$ref: '#/components/schemas/FiscalParty'}
+        vehiclePlate: {type: string, pattern: '^[A-Za-z0-9-]{1,20}$'}
+        transportStartDate: {type: string, format: date}
+        transportEndDate: {type: string, format: date}
+        recipients:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: {$ref: '#/components/schemas/GuideRecipient'}
+        additionalFields:
+          type: array
+          maxItems: 14
+          items: {$ref: '#/components/schemas/NamedFiscalField'}
+    DocumentSummary:
+      type: object
+      required: [id, issuerId, establishmentId, emissionPointId, documentType, status, environment, issueDate, sequence, accessKey, createdAt, updatedAt, authorizationNumber, authorizedAt]
+      properties:
+        id: {type: string, format: uuid}
+        issuerId: {type: string, format: uuid}
+        establishmentId: {type: string, format: uuid}
+        emissionPointId: {type: string, format: uuid}
+        documentType: {type: string, enum: [INVOICE, PURCHASE_SETTLEMENT, CREDIT_NOTE, DEBIT_NOTE, DISPATCH_GUIDE, WITHHOLDING_CERTIFICATE]}
+        status: {type: string, enum: [QUEUED, PROCESSING, RECEIVED, AUTHORIZED, REJECTED, REVIEW_REQUIRED, CANCELLED]}
+        environment: {type: string, enum: [TEST, PRODUCTION]}
+        issueDate: {type: string, format: date}
+        sequence: {type: string, pattern: '^[0-9]{9}$'}
+        accessKey: {type: string, pattern: '^[0-9]{49}$'}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        authorizationNumber: {type: [string, 'null']}
+        authorizedAt: {type: [string, 'null'], format: date-time}
+    DocumentPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/DocumentSummary'}
+        nextCursor: {type: [string, 'null'], description: Opaque composite cursor or null.}
+    SriDiagnostic:
+      type: object
+      properties:
+        code: {type: [string, 'null']}
+        message: {type: [string, 'null'], description: Original SRI language.}
+        origin: {type: [string, 'null']}
+        type: {type: [string, 'null']}
+        additionalInformation: {type: [string, 'null']}
+    DocumentDetail:
+      allOf:
+        - {$ref: '#/components/schemas/DocumentSummary'}
+        - type: object
+          required: [schemaVersion, availableArtifacts, issuer, fiscalData, sriMessages, reviewReason, cancellation]
+          properties:
+            schemaVersion: {type: string}
+            availableArtifacts:
+              type: array
+              items: {type: string, enum: [unsigned-xml, signed-xml, authorized-xml, ride-pdf]}
+            issuer: {type: object, description: Immutable accepted issuer display snapshot; no signing secrets.}
+            fiscalData: {type: object, description: Stored type-specific fiscal data, not recalculated.}
+            sriMessages:
+              type: array
+              items: {$ref: '#/components/schemas/SriDiagnostic'}
+            reviewReason: {type: [string, 'null'], description: English local/reconciliation review reason, separate from original SRI diagnostics.}
+            cancellation:
+              type: [object, 'null']
+              description: Original local cancellation, never a statement of SRI revocation.
+              properties:
+                cancelledAt: {type: string, format: date-time}
+                reason: {type: [string, 'null']}
+                actor: {type: string}
+    CancellationRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 250, description: Trimmed local operator reason.}
+    CancellationResult:
+      type: object
+      required: [id, status, cancelledAt]
+      properties:
+        id: {type: string, format: uuid}
+        status: {type: string, enum: [CANCELLED]}
+        cancelledAt: {type: string, format: date-time}
+  responses:
+    ValidationFailure:
+      description: A well-formed request violates field or business constraints.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Unprocessable Content
+            status: 422
+            detail: One or more fields are invalid.
+            instance: /api/v1/issuers
+            code: VALIDATION_FAILED
+            errors:
+              - field: legalName
+                message: Legal name is required.
